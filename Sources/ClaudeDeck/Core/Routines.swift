@@ -99,6 +99,9 @@ struct Routine: Codable, Identifiable, Equatable {
     var timeoutMinutes = 30
     var enabled = true
     var created = Date()
+    /// Other git repos a read-only routine reads, by absolute path: it may run
+    /// `git -C <repo> status|log|diff|show|branch|fetch` in them. Nil in older files.
+    var repos: [String]? = nil
 }
 
 /// One run of a routine, written by the helper as it starts and when it finishes.
@@ -201,7 +204,7 @@ enum Routines {
 
     /// What each access level lets Claude do without asking (nothing else is allowed: the run uses
     /// `dontAsk`, which refuses anything not listed). Deck's policies still check every call.
-    static func allowedTools(_ access: Routine.Access) -> [String] {
+    static func allowedTools(_ access: Routine.Access, repos: [String] = []) -> [String] {
         let looking = ["git status", "git log", "git diff", "git show", "git branch", "git fetch",
                        "gh pr list", "gh pr view", "gh pr checks", "gh pr diff", "gh run list", "gh run view",
                        "gh issue list", "gh issue view", "ls", "cat", "head", "tail", "wc", "find", "grep", "rg"]
@@ -209,8 +212,13 @@ enum Routines {
         // that text write to GitHub or send data out with nobody there to refuse.
         let read = ["Read", "Grep", "Glob", "LS", "WebSearch", "TodoWrite"] + looking.map { "Bash(\($0):*)" }
         let edit = ["Edit", "MultiEdit", "Write", "NotebookEdit"]
+        // Claude Code matches `git log:*` from the start, so `git -C <repo> log` needs its own rule.
+        // Each rule fixes the repo and the subcommand: `git -C <repo> push` matches none of them.
+        let elsewhere = repos.flatMap { repo in
+            ["status", "log", "diff", "show", "branch", "fetch"].map { "Bash(git -C \(repo) \($0):*)" }
+        }
         return switch access {
-        case .readOnly: read
+        case .readOnly: read + elsewhere
         case .canEdit: read + edit
         case .runCommands: ["Bash", "WebFetch"] + read.filter { !$0.hasPrefix("Bash(") } + edit
         }
@@ -232,7 +240,7 @@ enum Routines {
         if let budget = routine.budget { args += ["--max-budget-usd", String(format: "%.2f", budget)] }
         if !routine.model.isEmpty { args += ["--model", routine.model] }
         // Last: the tool list takes every argument after it.
-        return args + ["--allowedTools"] + allowedTools(routine.access) + connectors.map { "mcp__" + $0 }
+        return args + ["--allowedTools"] + allowedTools(routine.access, repos: routine.repos ?? []) + connectors.map { "mcp__" + $0 }
     }
 
     /// Told to every run: nobody is there to approve, so Claude should finish with what it may do.

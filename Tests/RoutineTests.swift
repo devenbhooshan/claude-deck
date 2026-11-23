@@ -72,6 +72,24 @@ func routineTests() {
         expect(all.contains("Bash") && all.contains("Write") && !all.contains { $0.hasPrefix("Bash(") })
         expect(all.contains("WebFetch"), "running commands can reach the web anyway")
     }
+    test("a read-only routine can read the other repos it lists, and nothing more") {
+        var r = Routine(name: "n", folder: "/f", prompt: "p")
+        let plain = Routines.arguments(for: r)
+        expect(!plain.contains { $0.hasPrefix("Bash(git -C") }, "no repos, no git -C rules")
+        r.repos = ["/w/api", "/w/fe"]
+        let args = Routines.arguments(for: r)
+        for repo in ["/w/api", "/w/fe"] {
+            for cmd in ["status", "log", "diff", "show", "branch", "fetch"] {
+                expect(args.contains("Bash(git -C \(repo) \(cmd):*)"), "\(repo) \(cmd)")
+            }
+        }
+        expectEqual(args.filter { $0.hasPrefix("Bash(git -C") }.count, 12)
+        expect(!args.contains { $0.contains("push") || $0.contains("commit") })
+        expect(!Routines.allowedTools(.canEdit, repos: ["/w/api"]).contains { $0.hasPrefix("Bash(git -C") },
+               "only read-only routines get them")
+        let old = #"{"id":"r-1","name":"n","folder":"/f","prompt":"p","schedule":{"kind":"daily","hour":10,"minute":0,"weekdays":[],"everyHours":2},"access":"readOnly","model":"","timeoutMinutes":30,"enabled":true,"created":0}"#
+        expectEqual(try! JSONDecoder().decode(Routine.self, from: Data(old.utf8)).repos, nil)
+    }
     test("what a routine reads can't talk it into writing to GitHub or sending data out") {
         for access in [Routine.Access.readOnly, .canEdit] {
             let tools = Routines.allowedTools(access)
