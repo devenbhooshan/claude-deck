@@ -147,6 +147,7 @@ final class SessionStore {
     /// starts that session with it as your first message, once you click.
     func sendHandoff(_ h: Handoff) {
         guard h.isTypeable else { return }
+        if h.closeSession { return requestClose(h) }
         if h.newSession {
             let from = source(of: h)
             guard let folder = from.map({ h.startFolder(fallback: $0.cwd) }) ?? h.folder.map({ h.startFolder(fallback: $0) }) else {
@@ -168,6 +169,35 @@ final class SessionStore {
                 confirm(Handoff(target: target.displayTitle, text: h.text), from: from, unless: target)
                 updateBadge()
             } catch { lastError = error.localizedDescription }
+        }
+    }
+
+    /// A close-session card waiting on you because some of its sessions are busy.
+    var closeRequest: (handoff: Handoff, plan: ClosePlan)?
+
+    /// A close-session card's Close: refuses the whole card if any name is wrong, asks first if
+    /// any session is busy, and otherwise ends them all.
+    func requestClose(_ h: Handoff) {
+        let plan = ClosePlan(h, live: live, source: source(of: h))
+        guard plan.problems.isEmpty else {
+            lastError = "Deck didn't close anything.\n" + plan.problems.joined(separator: "\n")
+            return
+        }
+        guard !plan.ready.isEmpty || !plan.busy.isEmpty else { return }
+        if plan.busy.isEmpty { close(h, plan.ready) } else { closeRequest = (h, plan) }
+    }
+
+    /// Ends `sessions` for a close-session card, then tells the session that asked which ones ended.
+    func close(_ h: Handoff, _ sessions: [Session]) {
+        let from = source(of: h)
+        Task {
+            var closed: [String] = []
+            for s in sessions where await endNow(s) { closed.append(s.displayTitle) }
+            refresh()
+            guard !closed.isEmpty else { return }
+            sentHandoffs.insert(h.key)
+            confirm(Handoff(target: closed.joined(separator: " "), text: h.text, closeSession: true), from: from)
+            updateBadge()
         }
     }
 
@@ -617,21 +647,29 @@ final class SessionStore {
 
     /// Quits Claude in its terminal and closes the terminal. The session stays resumable.
     func end(_ s: Session) {
-        guard !s.isBackground else { lastError = Self.backgroundRefusal; return }
-        guard s.isLive, !ending.contains(s.sessionId) else { return }
+        Task {
+            await endNow(s)
+            refresh()
+        }
+    }
+
+    /// Ends the session and waits for it. True once it has ended.
+    @discardableResult
+    private func endNow(_ s: Session) async -> Bool {
+        guard !s.isBackground else { lastError = Self.backgroundRefusal; return false }
+        guard s.isLive, !ending.contains(s.sessionId) else { return false }
         ending.insert(s.sessionId)
         endedByDeck.insert(s.sessionId)
         HUD.show("Ending session", detail: s.displayTitle, symbol: "xmark.circle.fill", tint: Theme.accent)
-        Task {
-            defer { ending.remove(s.sessionId) }
-            do {
-                try await Ghostty.end(s)
-                HUD.show("Session ended", detail: s.displayTitle, symbol: "checkmark.circle.fill", tint: Theme.accent)
-            } catch {
-                endedByDeck.remove(s.sessionId)
-                lastError = error.localizedDescription
-            }
-            refresh()
+        defer { ending.remove(s.sessionId) }
+        do {
+            try await Ghostty.end(s)
+            HUD.show("Session ended", detail: s.displayTitle, symbol: "checkmark.circle.fill", tint: Theme.accent)
+            return true
+        } catch {
+            endedByDeck.remove(s.sessionId)
+            lastError = error.localizedDescription
+            return false
         }
     }
 

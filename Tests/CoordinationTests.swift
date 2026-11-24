@@ -7,6 +7,49 @@ private func session(_ name: String, live: Bool = true, status: SessionStatus = 
 }
 
 func coordinationTests() {
+    test("close-session cards: exact names, an optional reason, nothing typed") {
+        let h = Handoff.from(info: "close-session review-747 review-544", code: "\n done with both \n")
+        expectEqual(h, Handoff(target: "review-747 review-544", text: "done with both", closeSession: true))
+        expectEqual(h?.closeTargets, ["review-747", "review-544"])
+        expectEqual(Handoff.from(info: "close-session review-747", code: "")?.text, "")  // the reason is optional
+        expectEqual(Handoff.from(info: "close-session a A a b", code: "")?.closeTargets, ["a", "b"])  // each once
+        expect(Handoff.from(info: "close-session", code: "x") == nil)  // no names, no card
+        expect(Handoff.from(info: "CLOSE-SESSION a", code: "")?.closeSession == true)
+        expect(Handoff.from(info: "close-session a", code: "/exit")?.isTypeable == true)  // the reason is never typed
+        expect(Handoff.isCard(info: "close-session a"))
+        expect(Handoff(target: "a", text: "x").closeTargets.isEmpty)
+        let keys = [Handoff(target: "a", text: "x", closeSession: true), Handoff(target: "a", text: "x"),
+                    Handoff(target: "a", text: "x", newSession: true)].map(\.key)
+        expectEqual(Set(keys).count, 3)
+        expectEqual(Handoff.all(in: "```close-session a b\n```").map(\.closeTargets), [["a", "b"]])
+        expectEqual(Handoff.receipt(for: [Handoff(target: "review-747 review-544", text: "", closeSession: true)]),
+                    "[Claude Deck] I closed review-747, review-544. No need to reply.")
+    }
+    test("what Close would do: refuses wrong names, holds busy sessions back") {
+        let me = session("cos"), idle = session("review-747"), busy = session("review-544", status: .busy)
+        let waiting = session("w", status: .waiting), bgTask = session("t", status: .background)
+        var bg = session("bg"); bg.isBackground = true
+        let twins = [session("dup", id: "1"), session("dup", id: "2")]
+        let live = [me, idle, busy, waiting, bgTask, bg, session("gone", live: false)] + twins
+        func plan(_ names: String) -> ClosePlan {
+            ClosePlan(Handoff(target: names, text: "", closeSession: true), live: live, source: me)
+        }
+        let ok = plan("review-747 review-544 w t")
+        expectEqual(ok.ready.map(\.displayTitle), ["review-747"])
+        expectEqual(ok.busy.map(\.displayTitle), ["review-544", "w", "t"])
+        expect(ok.problems.isEmpty && ok.canClose)
+        expectEqual(ok.busy.map(ClosePlan.doing), ["working", "waiting on you", "running a background task"])
+        expectEqual(plan("Review-747").ready.map(\.displayTitle), ["review-747"])  // names match as @tokens do
+        let bad = plan("review-747 nope cos bg dup gone review-*")
+        expectEqual(bad.problems.count, 6)
+        expect(!bad.canClose)  // one wrong name and nothing closes
+        expect(bad.problems[0].contains("no running session called \u{201C}nope"))
+        expect(bad.problems[1].contains("can't close itself"))
+        expect(bad.problems[2].contains("background session"))
+        expect(bad.problems[3].contains("2 running sessions"))
+        expect(bad.problems[5].contains("review-*"))  // no globs
+        expect(!ClosePlan(Handoff(target: "a", text: ""), live: live, source: me).canClose)  // not a close card
+    }
     test("new-session cards: name, optional folder, first message, safety") {
         expectEqual(Handoff.from(info: "new-session taxes ~/worksplace/ai-workspace", code: "\n Do my ITR \n"),
                     Handoff(target: "taxes", text: "Do my ITR", newSession: true, folder: "~/worksplace/ai-workspace"))

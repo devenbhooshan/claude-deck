@@ -7,6 +7,8 @@ import Foundation
 /// - ```` ```send-to supergrow ```` : a message to type into a running session.
 /// - ```` ```new-session taxes ~/work ```` : a session to start (in that folder, or the drafting
 ///   session's), with the block's text as your first message.
+/// - ```` ```close-session review-747 review-544 ```` : running sessions to end, each by its exact
+///   name, with an optional one-line reason as the block's text.
 struct Handoff: Equatable, Hashable {
     /// The session's name as written.
     let target: String
@@ -15,9 +17,19 @@ struct Handoff: Equatable, Hashable {
     var newSession = false
     /// For a new session, the folder to start it in, as written (`~` allowed).
     var folder: String? = nil
+    /// End the running sessions named in `target` (space-separated) instead.
+    var closeSession = false
 
     static let marker = "send-to"
     static let newMarker = "new-session"
+    static let closeMarker = "close-session"
+
+    /// The sessions a close-session card names, each once, in order.
+    var closeTargets: [String] {
+        guard closeSession else { return [] }
+        var seen = Set<String>()
+        return target.split(separator: " ").map(String.init).filter { seen.insert(SessionAddress.token($0)).inserted }
+    }
 
     /// The session a code block's info string (```send-to supergrow) addresses, if it's a send-to.
     static func target(info: String?) -> String? {
@@ -30,9 +42,14 @@ struct Handoff: Equatable, Hashable {
     /// The handoff a code block makes, from its info string and text, if it's one.
     static func from(info: String?, code: String) -> Handoff? {
         let text = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let info else { return nil }
-        if let target = target(info: info) { return Handoff(target: target, text: text) }
+        guard let info else { return nil }
         var words = info.split(separator: " ").map(String.init)
+        // Exact names only: the reason is optional, since closing needs no text to send.
+        if words.count >= 2, words[0].lowercased() == closeMarker {
+            return Handoff(target: words.dropFirst().joined(separator: " "), text: text, closeSession: true)
+        }
+        guard !text.isEmpty else { return nil }
+        if let target = target(info: info) { return Handoff(target: target, text: text) }
         guard words.count >= 2, words.removeFirst().lowercased() == newMarker else { return nil }
         // A last word that's a path is the folder; the rest is the name.
         var folder: String?
@@ -54,10 +71,15 @@ struct Handoff: Equatable, Hashable {
     /// Typed at Claude's prompt, `/` runs a command and `!` a shell command. Text another
     /// session wrote must never do either, so Deck only offers to copy it. A new session's first
     /// message goes on its command line, where a leading `-` would be read as an option.
-    var isTypeable: Bool { !(text.hasPrefix("/") || text.hasPrefix("!") || (newSession && text.hasPrefix("-"))) }
+    /// A close-session card types nothing, so its reason can say anything.
+    var isTypeable: Bool {
+        closeSession || !(text.hasPrefix("/") || text.hasPrefix("!") || (newSession && text.hasPrefix("-")))
+    }
 
     /// Identifies it for "sent" and "dismissed".
-    var key: String { (newSession ? "new\u{1}" : "") + target.lowercased() + "\u{1}" + text }
+    var key: String {
+        (newSession ? "new\u{1}" : closeSession ? "close\u{1}" : "") + target.lowercased() + "\u{1}" + text
+    }
 
     /// The folder to start a new session in: its own (with `~` expanded), else `fallback`.
     func startFolder(home: String = NSHomeDirectory(), fallback: String) -> String {
@@ -71,10 +93,55 @@ struct Handoff: Equatable, Hashable {
     static func receipt(for done: [Handoff]) -> String {
         let parts = done.map { h in
             let quote = Receipt.quote(h.text)
+            if h.closeSession { return "closed " + h.closeTargets.joined(separator: ", ") }
             return h.newSession ? "started the session \(h.target) with your first message \(quote)"
                                 : "sent your message to \(h.target): \(quote)"
         }
         return "[Claude Deck] I " + parts.joined(separator: "; ") + ". No need to reply."
+    }
+}
+
+/// What a close-session card would do right now: which sessions it can end, which are in the
+/// middle of something (ended only if you say so), and which names it can't act on.
+struct ClosePlan: Equatable {
+    var ready: [Session] = []
+    /// Working, waiting on you, or running a background task: ending cuts that short.
+    var busy: [Session] = []
+    /// Why a name can't be closed, one line each.
+    var problems: [String] = []
+
+    /// Nothing is closed while any name is wrong, so a typo can't end the wrong set.
+    var canClose: Bool { problems.isEmpty && !(ready.isEmpty && busy.isEmpty) }
+
+    init(_ h: Handoff, live: [Session], source: Session?) {
+        for name in h.closeTargets {
+            let wanted = SessionAddress.token(name)
+            let matches = live.filter { $0.isLive && SessionAddress.token($0.displayTitle) == wanted }
+            guard let s = matches.first else {
+                problems.append("There's no running session called \u{201C}\(name)\u{201D}.")
+                continue
+            }
+            if matches.count > 1 {
+                problems.append("\(matches.count) running sessions are called \u{201C}\(name)\u{201D}. Rename one so the name is exact.")
+            } else if s.sessionId == source?.sessionId {
+                problems.append("\u{201C}\(name)\u{201D} is the session asking. It can't close itself from a card.")
+            } else if s.isBackground {
+                problems.append("\u{201C}\(name)\u{201D} is a background session (claude --bg). Stop it from its row instead.")
+            } else if [.busy, .waiting, .background].contains(s.status) {
+                busy.append(s)
+            } else {
+                ready.append(s)
+            }
+        }
+    }
+
+    /// A busy session's state, as the card shows it.
+    static func doing(_ s: Session) -> String {
+        switch s.status {
+        case .waiting: "waiting on you"
+        case .background: "running a background task"
+        default: "working"
+        }
     }
 }
 

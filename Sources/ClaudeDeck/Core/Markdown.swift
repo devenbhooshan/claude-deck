@@ -26,6 +26,10 @@ enum Markdown {
     }
 
     static func parse(_ text: String, parser: (String) throws -> AttributedString = parseFull) -> [Block] {
+        // A fenced block with nothing inside has no text, so the parser drops it entirely; a blank
+        // line keeps it as the empty block it is (a close-session card needs no body).
+        let text = text.replacingOccurrences(of: #"(?m)^([ ]{0,3})(`{3,}|~{3,})([^\n`]*)\n([ ]{0,3})\2[ \t]*$"#,
+                                             with: "$1$2$3\n\n$4$2", options: .regularExpression)
         // If the markdown can't be parsed, show the raw text.
         let doc = (try? parser(text)) ?? AttributedString(text)
         var blocks: [Block] = []

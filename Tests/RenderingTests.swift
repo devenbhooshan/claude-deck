@@ -343,6 +343,20 @@ func textViewTests() {
         draw(started)
     }
 
+    test("a close-session card: one Close button, the reason if any, closed") {
+        let md = "```close-session review-747 review-544\nboth merged\n```\n\n```close-session solo\n```"
+        let rendered = TranscriptRenderer(width: 700, cwd: "", expanded: []).render(content([.item(item(.assistant(md)))]))
+        let out = rendered.string
+        expect(out.contains("✕ Close review-747, review-544") && out.contains("both merged") && out.contains("✕ Close solo"))
+        expectEqual(Set(buttons(rendered).keys), ["Close 2 Sessions", "Close Session"])
+        expect(!out.contains("Edit First"))
+        var c = content([.item(item(.assistant("```close-session solo\n```")))])
+        c.sentHandoffs = [Handoff(target: "solo", text: "", closeSession: true).key]
+        let closed = TranscriptRenderer(width: 700, cwd: "", expanded: [], sent: c.sentHandoffs).render(c)
+        expectEqual(Set(buttons(closed).keys), ["✓ Closed solo"])
+        draw(closed)
+    }
+
     test("a tasks board renders as one line, not a code block") {
         let md = "Done.\n\n```tasks\n- [doing] A @x\n- [done] B\n- [todo] C\n```"
         let out = TranscriptRenderer(width: 700, cwd: "", expanded: []).render(content([.item(item(.assistant(md)))])).string

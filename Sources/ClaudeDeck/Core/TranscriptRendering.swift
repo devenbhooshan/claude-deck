@@ -820,13 +820,18 @@ struct TranscriptRenderer {
         let body = paragraph { $0.textBlocks = [block]; $0.paragraphSpacing = 8; $0.lineSpacing = 2 }
         let actions = paragraph { $0.textBlocks = [block]; $0.paragraphSpacing = 0 }
         let small = NSFont.systemFont(ofSize: 12)
-        let heading = h.newSession ? "＋ New session \(h.target)" + (h.folder.map { " in \($0)" } ?? "") : "➤ For \(h.target)"
+        let names = h.closeTargets.joined(separator: ", ")
+        let heading = h.closeSession ? "✕ Close \(names)"
+            : h.newSession ? "＋ New session \(h.target)" + (h.folder.map { " in \($0)" } ?? "") : "➤ For \(h.target)"
         let out = NSMutableAttributedString(string: heading + "\n", attributes: [
             .font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: accent, .paragraphStyle: header,
         ])
-        out.append(NSAttributedString(string: h.text + "\n", attributes: [
-            .font: self.body, .foregroundColor: NSColor.labelColor, .paragraphStyle: body,
-        ]))
+        if !h.text.isEmpty {
+            out.append(NSAttributedString(string: h.text + "\n", attributes: [
+                .font: self.body, .foregroundColor: h.closeSession ? NSColor.secondaryLabelColor : NSColor.labelColor,
+                .paragraphStyle: body,
+            ]))
+        }
         /// A real button (a drawn pill, clickable as a link), so the card's action can't be missed.
         func action(_ label: String, _ url: URL?, tip: String, kind: ButtonKind) {
             let att = NSTextAttachment()
@@ -839,7 +844,15 @@ struct TranscriptRenderer {
             out.append(button)
             out.append(NSAttributedString(string: "  ", attributes: [.font: small, .paragraphStyle: actions]))
         }
-        if !h.isTypeable {
+        let one = h.closeTargets.count == 1
+        if h.closeSession && sent.contains(h.key) {
+            action("✓ Closed \(names)", nil, tip: "You closed \(one ? "this session" : "these sessions")", kind: .done)
+            return out
+        } else if h.closeSession {
+            action(one ? "Close Session" : "Close \(h.closeTargets.count) Sessions", Self.handoffSend,
+                   tip: "End \(names), as End Session does. Deck asks first if one is working or waiting on you.", kind: .primary)
+            return out
+        } else if !h.isTypeable {
             out.append(NSAttributedString(string: "Deck won't type this: it would run as a command", attributes: [
                 .font: small, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: actions,
                 .toolTip: "Text from another session can't start with /, ! or -",

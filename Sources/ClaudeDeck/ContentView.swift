@@ -298,6 +298,26 @@ private struct Dialogs: ViewModifier {
                      ? "A background task Claude started is still running. Ending stops it, quits Claude and closes its terminal. You can resume the session later."
                      : "Claude is still working. Ending stops this step, quits Claude and closes its terminal. You can resume it later.")
             }
+            .alert(closeBusyTitle, isPresented: confirmingClose) {
+                if let (h, plan) = store.closeRequest {
+                    Button(plan.ready.isEmpty ? "End Anyway" : "End All \(plan.ready.count + plan.busy.count) Anyway",
+                           role: .destructive) {
+                        store.closeRequest = nil
+                        store.close(h, plan.ready + plan.busy)
+                    }
+                    if !plan.ready.isEmpty {
+                        Button("Close Only " + plan.ready.map(\.displayTitle).joined(separator: ", ")) {
+                            store.closeRequest = nil
+                            store.close(h, plan.ready)
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) { store.closeRequest = nil }
+            } message: {
+                Text((store.closeRequest?.plan.busy ?? []).map { "\($0.displayTitle) is \(ClosePlan.doing($0))." }
+                    .joined(separator: "\n")
+                    + "\nEnding cuts that short, quits Claude and closes its terminal. You can resume it later.")
+            }
             .alert("Remove this background session?", isPresented: confirmingRemove) {
                 Button("Remove", role: .destructive) {
                     if let s = store.removeTarget { store.removeBackground(s) }
@@ -316,6 +336,15 @@ private struct Dialogs: ViewModifier {
 
     private var confirmingRemove: Binding<Bool> {
         Binding(get: { store.removeTarget != nil }, set: { if !$0 { store.removeTarget = nil } })
+    }
+
+    private var confirmingClose: Binding<Bool> {
+        Binding(get: { store.closeRequest != nil }, set: { if !$0 { store.closeRequest = nil } })
+    }
+
+    private var closeBusyTitle: String {
+        let n = store.closeRequest?.plan.busy.count ?? 0
+        return n == 1 ? "End a busy session?" : "End \(n) busy sessions?"
     }
 
     private var confirmingEnd: Binding<Bool> {

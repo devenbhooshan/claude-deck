@@ -145,7 +145,8 @@ private struct InboxCard: View {
         switch item {
         case .prompt: Theme.isPermission(session) ? "wants to run a tool" : "is waiting for \(session.waitingFor ?? "you")"
         case .question: "asked you"
-        case .handoff(_, let h): h.newSession ? "asks you to start a session, \(h.target)" : "drafted a message for \(h.target)"
+        case .handoff(_, let h): h.closeSession ? "asks you to close \(h.closeTargets.joined(separator: ", "))"
+            : h.newSession ? "asks you to start a session, \(h.target)" : "drafted a message for \(h.target)"
         case .completed: "finished"
         case .error: isRunning ? "hit an error" : "ended unexpectedly"
         case .ci(_, let a):
@@ -197,7 +198,7 @@ private struct InboxCard: View {
                 BackgroundPromptActions(session: session)
             }
         case .handoff(_, let h):
-            HandoffActions(handoff: h)
+            HandoffActions(handoff: h, item: item)
         case .completed(_, let text), .error(_, let text, _):
             Text(LocalizedStringKey(text))
                 .lineLimit(6)
@@ -233,17 +234,40 @@ private struct InboxCard: View {
 private struct HandoffActions: View {
     @Environment(SessionStore.self) private var store
     let handoff: Handoff
+    /// The Needs You item it's on, for which session asked.
+    var item: Inbox.Item? = nil
 
     private var target: Session? { SessionAddress.resolve(handoff.target, in: store.live) }
 
+    /// For a close-session card: what Close would do right now.
+    private var plan: ClosePlan? {
+        handoff.closeSession ? ClosePlan(handoff, live: store.live, source: item?.session) : nil
+    }
+
     var body: some View {
-        Text(handoff.text)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous).fill(Theme.accent.opacity(0.06)))
+        if !handoff.text.isEmpty {
+            Text(handoff.text)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous).fill(Theme.accent.opacity(0.06)))
+        }
+        if let plan {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(plan.problems, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.danger) }
+                ForEach(plan.busy) { Label("\($0.displayTitle) is \(ClosePlan.doing($0))", systemImage: "hourglass").foregroundStyle(.secondary) }
+            }
+            .font(.callout)
+        }
         HStack(spacing: 8) {
-            if !handoff.isTypeable {
+            if let plan {
+                let n = handoff.closeTargets.count
+                Button(n == 1 ? "Close Session" : "Close \(n) Sessions") { store.sendHandoff(handoff) }
+                    .buttonStyle(.deck(.primary))
+                    .disabled(!plan.canClose)
+                    .help(plan.canClose ? "End \(handoff.closeTargets.joined(separator: ", ")), as End Session does"
+                                        : "Deck won't close anything while a name is wrong")
+            } else if !handoff.isTypeable {
                 Label("Deck won't type this: it would run as a command", systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.secondary)
             } else if handoff.newSession {
@@ -263,8 +287,10 @@ private struct HandoffActions: View {
                     .disabled(target == nil)
                     .help("Open \(handoff.target) with this in its message box")
             }
-            Button("Copy") { Clipboard.copy(handoff.text) }
-                .buttonStyle(.deck(.secondary))
+            if !handoff.closeSession {
+                Button("Copy") { Clipboard.copy(handoff.text) }
+                    .buttonStyle(.deck(.secondary))
+            }
             Spacer()
         }
     }
