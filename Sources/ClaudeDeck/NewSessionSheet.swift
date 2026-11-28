@@ -60,6 +60,13 @@ struct NewSessionSheet: View {
                     Spacer()
                 }
                 .help("Deck: replies stream in as Claude writes, and prompts come to Deck. Ghostty: a terminal window, with its own features (Remote Control, /rewind, live command output)")
+                if inDeck {
+                    HStack(alignment: .top, spacing: 10) {
+                        Label("Mode", systemImage: "hand.raised")
+                            .fixedSize()
+                        ModePicker(mode: Binding(get: { store.newSessionMode }, set: { store.newSessionMode = $0 }))
+                    }
+                }
                 Toggle(isOn: Binding(get: { remoteControl }, set: { remoteControl = $0; if $0 { store.newSessionInDeck = false } })) {
                     Label("Remote Control", systemImage: "iphone.radiowaves.left.and.right")
                 }
@@ -146,6 +153,6 @@ struct NewSessionSheet: View {
 
     private func start(in folder: String) {
         dismiss()
-        store.startSession(in: folder, launch, forking: forking, inDeck: inDeck)
+        store.startSession(in: folder, launch, forking: forking, inDeck: inDeck, mode: store.newSessionMode)
     }
 }

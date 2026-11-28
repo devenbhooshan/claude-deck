@@ -13,7 +13,7 @@ let suites: [(String, () -> Void)] = [
     ("Screenshot attach", screenshotAttachTests), ("Snippets", snippetTests), ("Snippet suggestions", snippetSuggestionTests),
     ("Task board edits", taskBoardTests), ("Fleet digest", fleetDigestTests),
     ("Background agents", backgroundAgentTests), ("Daily budget", dailyBudgetTests), ("Session icons", sessionIconTests),
-    ("Deck-run sessions", headlessTests), ("Deck-run list", deckRunTests), ("Deck-run surroundings", deckRunSurroundTests), ("Shell PATH", shellPathTests), ("Deck-run loading", deckRunLoaderTests),
+    ("Deck-run sessions", headlessTests), ("Deck-run list", deckRunTests), ("Deck-run surroundings", deckRunSurroundTests), ("Shell PATH", shellPathTests), ("Deck-run loading", deckRunLoaderTests), ("Permission modes", permissionModeTests),
 ]
 for (name, run) in suites {
     print("• \(name)")

@@ -499,3 +499,52 @@ func deckRunLoaderTests() {
         expect(SessionLoader.loadRecent(excluding: [], cache: [:]).isEmpty)
     }
 }
+
+func permissionModeTests() {
+    test("modes: the four Deck offers, by Claude Code's names; never bypass or don't-ask") {
+        expectEqual(PermissionMode.allCases.map(\.rawValue), ["auto", "default", "acceptEdits", "plan"])
+        expectEqual(PermissionMode.allCases.map(\.label), ["Auto", "Ask", "Accept Edits", "Plan"])
+        expect(PermissionMode.allCases.allSatisfy { !$0.explanation.isEmpty && $0.id == $0.rawValue })
+        expectEqual(PermissionMode(claudeCode: "default"), .ask)
+        expect(PermissionMode(claudeCode: "bypassPermissions") == nil)
+        expect(PermissionMode(claudeCode: "dontAsk") == nil)
+        expect(PermissionMode(claudeCode: nil) == nil)
+    }
+    test("a launch passes its mode; none leaves Claude Code's default") {
+        let auto = HeadlessCLI.arguments(HeadlessLaunch(sessionId: id1, resume: true, mode: .auto))!
+        expectEqual(Array(auto.suffix(2)), ["--permission-mode", "auto"])
+        expectEqual(Array(HeadlessCLI.arguments(HeadlessLaunch(sessionId: id1, mode: .ask))!.suffix(2)), ["--permission-mode", "default"])
+        expect(!HeadlessCLI.arguments(HeadlessLaunch(sessionId: id1))!.contains("--permission-mode"))
+    }
+    test("the mode Claude Code reports, and switching it") {
+        expectEqual(ev(["type": "system", "subtype": "init", "session_id": id1, "permissionMode": "auto"]), .started(sessionId: id1, mode: "auto"))
+        expectEqual(ev(["type": "system", "subtype": "status", "permissionMode": "plan"]), .mode("plan"))
+        expectEqual(ev(["type": "system", "subtype": "status", "status": "requesting"]), .ignored)
+        var s = HeadlessState(sessionId: id1)
+        _ = s.apply(.started(sessionId: id1))
+        expect(s.mode == nil)
+        _ = s.apply(.started(sessionId: id1, mode: "auto"))
+        expectEqual(s.mode, "auto")
+        _ = s.apply(.mode("plan"))
+        expectEqual(s.mode, "plan")
+        let lines = s.setMode(.acceptEdits)
+        expectEqual(s.mode, "acceptEdits")
+        let req = decode(lines[0])["request"] as? [String: Any]
+        expectEqual(req?["subtype"] as? String, "set_permission_mode")
+        expectEqual(req?["mode"] as? String, "acceptEdits")
+        expect(!String(decoding: lines[0], as: UTF8.self).contains("\"allow\""))
+    }
+    test("a session's last mode, from its transcript") {
+        let box = Sandbox(); defer { box.cleanup() }
+        expect(SessionLoader.lastPermissionMode(nil) == nil)
+        let url = box.jsonl("t.jsonl", [["type": "user", "permissionMode": "default"], ["type": "user", "permissionMode": "auto"], ["type": "assistant"]])
+        expectEqual(SessionLoader.lastPermissionMode(url), .auto)
+        let bypass = box.jsonl("b.jsonl", [["type": "user", "permissionMode": "bypassPermissions"]])
+        expect(SessionLoader.lastPermissionMode(bypass) == nil) // not one Deck offers
+        expect(SessionLoader.lastPermissionMode(box.jsonl("n.jsonl", [["type": "user"]])) == nil)
+        // The sidebar shows a running session's mode.
+        let snap = DeckRunSnapshot(sessionId: id1, pid: 1, cwd: "/p", name: nil, title: nil, startedAt: Date(),
+                                   status: "idle", statusSince: nil, ask: nil, mode: "auto")
+        expectEqual(SessionLoader.deckRun(snap, cache: [:]).0.permissionMode, "auto")
+    }
+}

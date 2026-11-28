@@ -105,6 +105,8 @@ struct Session: Identifiable, Equatable {
     /// For a session Deck runs: the rules Always Allow would add for the open prompt. Empty: Claude
     /// Code offered none, so there's no Always Allow.
     var pendingRules: [String] = []
+    /// For a session Deck runs: its permission mode ("auto", "default"…), as Claude Code reports it.
+    var permissionMode: String? = nil
 
     var isLive: Bool { pid != nil }
     /// Whether Deck may drive it through a terminal (answer prompts, type, restart, end).

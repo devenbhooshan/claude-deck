@@ -293,7 +293,8 @@ struct SessionDetailView: View {
             : store.ending.contains(session.sessionId) ? "Ending…"
             : session.status == .waiting ? "Waiting for \(session.waitingFor ?? "you")" : session.status.label
         let remote = session.isLive && store.isRemote(session) ? " · Remote Control" : ""
-        let kind = session.isBackground ? " · Background" : session.isDeckRun ? " · In Deck" : ""
+        let mode = PermissionMode(claudeCode: session.permissionMode).map { " · \($0.label)" } ?? ""
+        let kind = session.isBackground ? " · Background" : session.isDeckRun ? " · In Deck\(session.isLive ? mode : "")" : ""
         return "\(status)\(kind)\(remote) · \(Theme.shortPath(session.cwd))"
     }
 
@@ -302,6 +303,9 @@ struct SessionDetailView: View {
         ToolbarItemGroup(placement: .primaryAction) {
             if drivable && !session.isDeckRun {
                 RemoteControlToggle(session: session)
+            }
+            if drivable && session.isDeckRun {
+                ModeMenu(session: session)
             }
             // Resuming a background session would start a copy of it.
             if !session.isLive && !session.isBackground {

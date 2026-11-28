@@ -78,6 +78,12 @@ final class SessionStore {
     /// Tool calls one of Deck's policies allowed without asking (any session): call id → policy name.
     private(set) var policyAllowed: [String: String] = [:]
     private var policyLogDate: Date?
+    /// The mode New Session last started a session in Deck with (Auto unless you've chosen another).
+    var newSessionMode: PermissionMode = PermissionMode(claudeCode: UserDefaults.standard.string(forKey: "newSessionMode")) ?? .auto {
+        didSet { UserDefaults.standard.set(newSessionMode.rawValue, forKey: "newSessionMode") }
+    }
+    /// Resuming (or moving) a session into Deck waits on this: which mode to run it in.
+    var modeAsk: ModeAsk?
     /// Where New Session starts Claude: in Deck (the default) or in a Ghostty window.
     var newSessionInDeck = UserDefaults.standard.object(forKey: "newSessionInDeck") as? Bool ?? true {
         didSet { UserDefaults.standard.set(newSessionInDeck, forKey: "newSessionInDeck") }
@@ -581,14 +587,15 @@ final class SessionStore {
 
     /// Starts Claude in a folder, new or as a fork of `source`: in Deck (`inDeck`, else your New
     /// Session default) or in a Ghostty window. Remote Control needs a terminal, so it's always Ghostty.
-    func startSession(in folder: String, _ options: SessionLaunch, forking source: Session? = nil, inDeck: Bool? = nil) {
+    func startSession(in folder: String, _ options: SessionLaunch, forking source: Session? = nil, inDeck: Bool? = nil,
+                      mode: PermissionMode? = nil) {
         var launch = options
         launch.sessionId = UUID().uuidString.lowercased()
         launch.fork = source?.sessionId
         if let url = source?.transcriptURL { forkedFrom[launch.sessionId!] = url }
         if (inDeck ?? newSessionInDeck) && !launch.remoteControl {
             let headless = HeadlessLaunch(sessionId: launch.sessionId!, fork: launch.fork, name: launch.name,
-                                          addDirs: [AttachmentStore.dir.path])
+                                          addDirs: [AttachmentStore.dir.path], mode: mode ?? newSessionMode)
             do {
                 try deckRuns.start(in: folder, headless, firstMessage: launch.prompt)
                 selectedId = launch.sessionId
@@ -846,26 +853,51 @@ final class SessionStore {
         }
     }
 
-    /// Ends a session running in Ghostty and resumes it in Deck. Only between turns.
+    /// Ends a session running in Ghostty and resumes it in Deck. Only between turns. Asks first
+    /// which mode to run it in.
     func moveIntoDeck(_ s: Session) {
         guard !s.isDeckRun, s.isLive, !s.isBackground else { return }
         guard s.status == .idle else { lastError = "Claude is working or waiting on you. Move it once it's idle."; return }
-        HUD.show("Moving into Deck", detail: s.displayTitle, symbol: "rectangle.stack", tint: Theme.accent)
-        Task {
-            guard await endNow(s) else { return }
-            resumeInDeck(s)
+        modeAsk = ModeAsk(session: s, moving: true, suggested: SessionLoader.lastPermissionMode(s.transcriptURL) ?? newSessionMode)
+    }
+
+    /// Resumes an ended session in Deck, once you've said which mode to run it in.
+    func resumeInDeck(_ s: Session) {
+        modeAsk = ModeAsk(session: s, moving: false, suggested: SessionLoader.lastPermissionMode(s.transcriptURL) ?? newSessionMode)
+    }
+
+    /// The mode sheet's answer: does the resume or move it was asked for.
+    func answerModeAsk(_ mode: PermissionMode?) {
+        guard let ask = modeAsk else { return }
+        modeAsk = nil
+        guard let mode else { return }
+        let s = ask.session
+        if ask.moving {
+            HUD.show("Moving into Deck", detail: s.displayTitle, symbol: "rectangle.stack", tint: Theme.accent)
+            Task {
+                guard await endNow(s) else { return }
+                resume(s, inDeckWith: mode)
+            }
+        } else {
+            resume(s, inDeckWith: mode)
         }
     }
 
-    /// Resumes an ended session in Deck.
-    func resumeInDeck(_ s: Session) {
+    private func resume(_ s: Session, inDeckWith mode: PermissionMode) {
         var ours = s
         ours.isDeckRun = true
         do {
-            try DeckRunDriver.resume(ours)
+            try DeckRunDriver.resume(ours, mode: mode)
             selectedId = s.id
             refresh()
         } catch { lastError = error.localizedDescription }
+    }
+
+    /// Switches a running Deck session's mode (Auto, Ask…).
+    func setMode(_ s: Session, _ mode: PermissionMode) {
+        guard let run = deckRuns.run(for: s.sessionId), run.running else { return }
+        run.setMode(mode)
+        HUD.show("Mode: \(mode.label)", detail: s.displayTitle, symbol: "hand.raised", tint: Theme.accent)
     }
 
     /// Resumes an ended session in a Ghostty window, even one Deck ran.
@@ -878,16 +910,18 @@ final class SessionStore {
         }
     }
 
-    /// Resumes the sessions that were running in Deck when it last quit (or forgets them).
-    func answerResumeOffer(resume: Bool) {
+    /// Resumes the sessions that were running in Deck when it last quit (or forgets them): in
+    /// `mode`, or each in the one it last ran in when nil.
+    func answerResumeOffer(resume: Bool, mode: PermissionMode? = nil) {
         let offer = resumeOffer
         resumeOffer = []
         DeckRuns.setResumeOnLaunch([])
         guard resume else { return }
         for run in offer {
             do {
+                let last = SessionLoader.lastPermissionMode(ClaudePaths.transcript(for: run.sessionId, cwd: run.cwd))
                 try deckRuns.start(in: run.cwd, HeadlessLaunch(sessionId: run.sessionId, resume: true, name: run.name ?? "",
-                                                               addDirs: [AttachmentStore.dir.path]))
+                                                               addDirs: [AttachmentStore.dir.path], mode: mode ?? last))
             } catch { lastError = error.localizedDescription }
         }
         refresh()
@@ -1275,4 +1309,14 @@ struct FocusTarget: Equatable {
     let offset: UInt64?
     let text: String?
     var id = UUID()
+}
+
+/// A session waiting to be resumed (or moved) into Deck until you pick its mode.
+struct ModeAsk: Identifiable {
+    let session: Session
+    /// Moving a running Ghostty session (ends it there first), rather than resuming an ended one.
+    let moving: Bool
+    /// What it last ran in, else your New Session choice.
+    let suggested: PermissionMode
+    var id: String { session.id }
 }

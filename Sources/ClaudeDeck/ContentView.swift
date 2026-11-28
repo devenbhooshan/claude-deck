@@ -270,6 +270,9 @@ private struct Dialogs: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .sheet(item: Binding(get: { store.modeAsk }, set: { if $0 == nil { store.modeAsk = nil } })) { ask in
+                ModeAskSheet(ask: ask)
+            }
             .sheet(isPresented: Binding(get: { !store.resumeOffer.isEmpty }, set: { if !$0 { store.answerResumeOffer(resume: false) } })) {
                 ResumeOfferSheet()
             }

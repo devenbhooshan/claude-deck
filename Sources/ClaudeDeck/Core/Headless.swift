@@ -8,6 +8,45 @@ import Foundation
 // `HeadlessState.answer`, which Deck calls when you click (or press the approval shortcut). Nothing
 // in `apply`, which handles everything Claude Code sends, can produce one.
 
+/// Who approves what in a session Deck runs, as Claude Code's `--permission-mode`. Deck offers
+/// only these: never `bypassPermissions` (everything allowed) or `dontAsk` (prompts denied unseen).
+enum PermissionMode: String, CaseIterable, Identifiable {
+    /// Claude Code approves routine actions itself and asks about risky ones.
+    case auto
+    /// Asks before anything your allow rules and policies don't already allow.
+    case ask = "default"
+    /// File edits go ahead; commands and other tools still ask.
+    case acceptEdits
+    /// Claude plans first and asks you to approve the plan before changing anything.
+    case plan
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: "Auto"
+        case .ask: "Ask"
+        case .acceptEdits: "Accept Edits"
+        case .plan: "Plan"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .auto: "Claude Code approves routine actions itself and asks about risky ones, as in your terminal sessions."
+        case .ask: "Asks before anything your allow rules and Deck's policies don't already allow."
+        case .acceptEdits: "File edits go ahead; commands and other tools still ask."
+        case .plan: "Claude plans first, and asks you to approve the plan before it changes anything."
+        }
+    }
+
+    /// A mode as Claude Code names it, if it's one Deck offers.
+    init?(claudeCode name: String?) {
+        guard let name, let mode = PermissionMode(rawValue: name) else { return nil }
+        self = mode
+    }
+}
+
 /// How Deck starts (or resumes) a session it runs.
 struct HeadlessLaunch: Equatable {
     /// The session's id: chosen up front for a new session, or the one being resumed.
@@ -19,6 +58,8 @@ struct HeadlessLaunch: Equatable {
     var name = ""
     /// Folders it may also read: Deck's attachments.
     var addDirs: [String] = []
+    /// Who approves what; Claude Code's own default when nil.
+    var mode: PermissionMode? = nil
 }
 
 enum HeadlessCLI {
@@ -39,6 +80,7 @@ enum HeadlessCLI {
         let name = Safety.stripControls(launch.name, keepNewlines: false).trimmingCharacters(in: .whitespaces)
         if !name.isEmpty { args += ["--name", name] }
         for dir in launch.addDirs { args += ["--add-dir", dir] }
+        if let mode = launch.mode { args += ["--permission-mode", mode.rawValue] }
         return args
     }
 }
@@ -143,7 +185,10 @@ struct HeldMessage: Equatable, Identifiable {
 
 /// What Claude Code sent, one stdout line at a time.
 enum HeadlessEvent: Equatable {
-    case started(sessionId: String)
+    /// The session started; `mode` is its permission mode as Claude Code reports it.
+    case started(sessionId: String, mode: String? = nil)
+    /// Its permission mode changed.
+    case mode(String)
     case title(String)
     /// A new block of Claude's reply text started streaming.
     case textStart
@@ -167,7 +212,8 @@ enum HeadlessEvent: Equatable {
         switch type {
         case "system":
             switch obj["subtype"] as? String {
-            case "init": return (obj["session_id"] as? String).map { .started(sessionId: $0) } ?? .ignored
+            case "init": return (obj["session_id"] as? String).map { .started(sessionId: $0, mode: obj["permissionMode"] as? String) } ?? .ignored
+            case "status": return (obj["permissionMode"] as? String).map { .mode($0) } ?? .ignored
             case "session_title_changed": return (obj["title"] as? String).map { .title($0) } ?? .ignored
             default: return .ignored
             }
@@ -252,6 +298,10 @@ enum HeadlessOut {
             ["type": "image", "source": ["type": "base64", "media_type": $0.mediaType, "data": $0.base64]] as [String: Any]
         } + [["type": "text", "text": text]]
         return line(["type": "user", "message": ["role": "user", "content": content], "parent_tool_use_id": NSNull(), "session_id": ""])
+    }
+
+    static func setMode(_ mode: PermissionMode, id: String) -> Data {
+        line(["type": "control_request", "request_id": id, "request": ["subtype": "set_permission_mode", "mode": mode.rawValue]])
     }
 
     static func interrupt(id: String) -> Data {
@@ -349,6 +399,8 @@ struct HeadlessState {
     /// Follows `/clear`, which starts a new conversation (and id) in the same process.
     private(set) var sessionId: String
     private(set) var title: String?
+    /// Its permission mode, as Claude Code last reported it ("auto", "default"…).
+    private(set) var mode: String?
     /// A turn is in progress: from sending a message until Claude Code reports the turn ended.
     private(set) var busy = false
     /// When the current turn (or, while one waits, the oldest prompt) began.
@@ -374,8 +426,11 @@ struct HeadlessState {
     /// Handles one line from Claude Code. Never answers a prompt: only `answer` does.
     mutating func apply(_ event: HeadlessEvent, now: Date = Date()) -> [Data] {
         switch event {
-        case .started(let id):
+        case let .started(id, mode):
             sessionId = id
+            if let mode { self.mode = mode }
+        case .mode(let m):
+            mode = m
         case .title(let t):
             title = t
         case .textStart:
@@ -456,6 +511,13 @@ struct HeadlessState {
     }
 
     mutating func pruneLive(now: Date = Date()) { live.prune(now: now) }
+
+    /// Switches its permission mode (Claude Code confirms with a status event).
+    mutating func setMode(_ mode: PermissionMode) -> [Data] {
+        nextInterrupt += 1
+        self.mode = mode.rawValue
+        return [HeadlessOut.setMode(mode, id: "deck-mode-\(nextInterrupt)")]
+    }
 }
 
 /// Your shell's PATH, for the sessions Deck runs: a terminal session gets it from your shell, so

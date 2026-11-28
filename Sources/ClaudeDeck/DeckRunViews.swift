@@ -202,6 +202,9 @@ struct DenyWithReason: View {
 /// Offered once at launch: the sessions that were running in Deck when it quit.
 struct ResumeOfferSheet: View {
     @Environment(SessionStore.self) private var store
+    /// Off: each resumes in the mode it last ran in.
+    @State private var sameMode = false
+    @State private var mode: PermissionMode = .auto
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -219,17 +222,96 @@ struct ResumeOfferSheet: View {
                     }
                 }
             }
+            Toggle("Choose one mode for all (otherwise each keeps the mode it last ran in)", isOn: $sameMode)
+                .toggleStyle(.checkbox)
+            if sameMode { ModePicker(mode: $mode) }
             HStack {
                 Spacer()
                 Button("Not Now") { store.answerResumeOffer(resume: false) }
                     .buttonStyle(.deck(.secondary))
                     .keyboardShortcut(.cancelAction)
-                Button("Resume") { store.answerResumeOffer(resume: true) }
+                Button("Resume") { store.answerResumeOffer(resume: true, mode: sameMode ? mode : nil) }
                     .buttonStyle(.deck(.primary))
                     .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
         .frame(width: 440)
+    }
+}
+
+/// Who approves what in a session Deck runs: the four modes, with what the chosen one means.
+struct ModePicker: View {
+    @Binding var mode: PermissionMode
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Picker("", selection: $mode) {
+                ForEach(PermissionMode.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            Text(mode.explanation)
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Asked before a session is resumed (or moved) into Deck: which mode to run it in, starting on
+/// the one it last ran in.
+struct ModeAskSheet: View {
+    @Environment(SessionStore.self) private var store
+    let ask: ModeAsk
+    @State private var mode: PermissionMode
+
+    init(ask: ModeAsk) {
+        self.ask = ask
+        _mode = State(initialValue: ask.suggested)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(ask.moving ? "Move \u{201C}\(ask.session.displayTitle)\u{201D} into Deck" : "Resume \u{201C}\(ask.session.displayTitle)\u{201D} in Deck")
+                .font(.title3.weight(.semibold)).lineLimit(2)
+            Text(ask.moving
+                 ? "Deck ends it in its terminal and picks the conversation up here. Which mode should it run in?"
+                 : "Which mode should it run in? It starts on the one it last used.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ModePicker(mode: $mode)
+            HStack {
+                Spacer()
+                Button("Cancel") { store.answerModeAsk(nil) }
+                    .buttonStyle(.deck(.secondary))
+                    .keyboardShortcut(.cancelAction)
+                Button(ask.moving ? "Move" : "Resume") { store.answerModeAsk(mode) }
+                    .buttonStyle(.deck(.primary))
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+    }
+}
+
+/// A running Deck session's mode, in its header: switch it without restarting.
+struct ModeMenu: View {
+    @Environment(SessionStore.self) private var store
+    let session: Session
+
+    var body: some View {
+        let current = PermissionMode(claudeCode: session.permissionMode)
+        Menu {
+            ForEach(PermissionMode.allCases) { mode in
+                Button { store.setMode(session, mode) } label: {
+                    if mode == current { Label(mode.label, systemImage: "checkmark") } else { Text(mode.label) }
+                }
+                .help(mode.explanation)
+            }
+        } label: {
+            Label(current?.label ?? "Mode", systemImage: "hand.raised")
+        }
+        .help(current.map { "Mode: \($0.label). \($0.explanation)" } ?? "Who approves what in this session")
     }
 }

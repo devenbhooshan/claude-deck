@@ -88,4 +88,6 @@ struct DeckRunSnapshot {
     let statusSince: Date?
     /// The oldest prompt waiting for you.
     let ask: PermissionAsk?
+    /// Its permission mode, as Claude Code last reported it.
+    var mode: String? = nil
 }

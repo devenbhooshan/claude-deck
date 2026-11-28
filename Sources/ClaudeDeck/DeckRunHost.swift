@@ -98,6 +98,12 @@ final class DeckRunSession {
         return true
     }
 
+    /// Switches who approves what (Auto, Ask…) without restarting.
+    func setMode(_ mode: PermissionMode) {
+        write(state.setMode(mode))
+        onChange?()
+    }
+
     @discardableResult
     func removeHeld(_ id: UUID) -> Bool {
         let removed = state.removeHeld(id)
@@ -133,7 +139,8 @@ final class DeckRunSession {
     }
 
     private func handle(_ event: HeadlessEvent) {
-        let before = (state.sessionId, state.status, state.asks.map(\.requestId), state.held.count, state.title, state.lastError)
+        let before = (state.sessionId, state.status, state.asks.map(\.requestId), state.held.count)
+        let beforeInfo = (state.title, state.lastError, state.mode)
         write(state.apply(event))
         switch event {
         case .textStart, .textDelta:
@@ -143,8 +150,9 @@ final class DeckRunSession {
         }
         if case .text = event { keepPruning() }
         if state.sessionId != before.0 { onIdChange?(before.0, state.sessionId) }
-        let after = (state.sessionId, state.status, state.asks.map(\.requestId), state.held.count, state.title, state.lastError)
-        if after != before { onChange?() }
+        let after = (state.sessionId, state.status, state.asks.map(\.requestId), state.held.count)
+        let afterInfo = (state.title, state.lastError, state.mode)
+        if after != before || afterInfo != beforeInfo { onChange?() }
     }
 
     /// Redraws for streamed words at most every `publishEvery`: each redraw lays out the whole
@@ -230,7 +238,7 @@ final class DeckRunHost {
         runs.values.filter(\.running).map { r in
             DeckRunSnapshot(sessionId: r.sessionId, pid: r.pid, cwd: r.cwd, name: r.name, title: r.state.title,
                             startedAt: r.startedAt, status: r.state.status, statusSince: r.state.statusSince,
-                            ask: r.state.asks.first)
+                            ask: r.state.asks.first, mode: r.state.mode)
         }
     }
 
@@ -379,20 +387,22 @@ enum DeckRunDriver {
     static func restart(_ s: Session) async throws {
         let run = try run(s)
         guard run.state.status == "idle" else { throw Ghostty.Failure.notIdle }
-        let (cwd, name) = (run.cwd, run.name ?? "")
+        // Back in the same mode it was in.
+        let (cwd, name, mode) = (run.cwd, run.name ?? "", PermissionMode(claudeCode: run.state.mode))
         await DeckRunHost.shared.end(s.sessionId)
         try DeckRunHost.shared.start(in: cwd, HeadlessLaunch(sessionId: s.sessionId, resume: true, name: name,
-                                                              addDirs: [AttachmentStore.dir.path]))
+                                                              addDirs: [AttachmentStore.dir.path], mode: mode))
     }
 
     static func end(_ s: Session) async {
         await DeckRunHost.shared.end(s.sessionId)
     }
 
-    /// Resumes an ended session in Deck.
-    static func resume(_ s: Session) throws {
+    /// Resumes an ended session in Deck, in `mode` (else the one it last ran in).
+    static func resume(_ s: Session, mode: PermissionMode? = nil) throws {
+        let mode = mode ?? SessionLoader.lastPermissionMode(s.transcriptURL)
         try DeckRunHost.shared.start(in: s.cwd, HeadlessLaunch(sessionId: s.sessionId, resume: true, name: s.name ?? "",
-                                                                addDirs: [AttachmentStore.dir.path]))
+                                                                addDirs: [AttachmentStore.dir.path], mode: mode))
     }
 
     static let noTerminal = Failure(message: "This session runs in Deck, so it has no terminal. To use one, move it to Ghostty (More ▸ Move to Ghostty).")

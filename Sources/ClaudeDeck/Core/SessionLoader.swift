@@ -84,11 +84,25 @@ enum SessionLoader {
                         replies: info.replies, replyTexts: info.replyTexts, handoffs: info.handoffs, tasks: info.tasks,
                         activeAt: activeAt)
         s.isDeckRun = true
+        s.permissionMode = run.mode
         if let ask = run.ask, ask.kind == .tool {
             s.pendingTool = ask.tool
             s.pendingRules = ask.rules
         }
         return (s, update)
+    }
+
+    /// The permission mode a session last ran in, from its transcript (each message records it):
+    /// what resuming it offers first.
+    static func lastPermissionMode(_ url: URL?) -> PermissionMode? {
+        guard let url else { return nil }
+        let (lines, _) = TailReader.read(url, from: nil, maxBytes: 512_000)
+        for line in lines.reversed() {
+            guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  let mode = obj["permissionMode"] as? String else { continue }
+            return PermissionMode(claudeCode: mode)
+        }
+        return nil
     }
 
     /// `deckRuns`: sessions Deck ran itself. Their transcripts are marked headless like a script's,
