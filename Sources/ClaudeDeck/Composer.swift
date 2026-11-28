@@ -117,6 +117,14 @@ struct Composer: View {
             store.showUsage = true
             return
         }
+        // `!command`: runs in the session's terminal, as `!` did in Ghostty (not sent to Claude).
+        if session.isDeckRun && staged.isEmpty && text.hasPrefix("!") {
+            let command = String(text.dropFirst()).trimmingCharacters(in: .whitespaces)
+            guard !command.isEmpty else { return }
+            draft = ""
+            store.runInTerminal(command, for: session)
+            return
+        }
         // A session Deck runs has its own End and history for /exit and /resume.
         if session.isDeckRun && staged.isEmpty {
             switch CommandCatalog.headlessAction(of: text) {

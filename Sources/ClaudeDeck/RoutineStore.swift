@@ -168,6 +168,8 @@ final class RoutineStore {
 
     /// Daily routines that were due while the Mac was off run once now.
     private func catchUp() {
+        // A demo copy of Deck (scripts/screenshots.py, or one run to show a feature) never runs routines.
+        guard Bundle.main.bundleIdentifier?.hasSuffix(".demo") != true else { return }
         for r in routines where Routines.missed(r, lastRun: runs(of: r.id).first?.started) {
             DebugLog.write("routine catch-up \(r.name)")
             runNow(r)
