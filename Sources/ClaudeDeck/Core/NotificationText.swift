@@ -8,8 +8,8 @@ struct NotificationText: Equatable {
     /// Permission prompts get Allow / Deny buttons on the banner.
     let isApproval: Bool
 
-    init(for s: Session) {
-        title = s.displayTitle
+    init(for s: Session, icon: String? = nil) {
+        title = SessionIcon.titled(s.displayTitle, icon: icon)
         if let tool = s.pendingTool {
             subtitle = "\(s.projectName) · \(ToolStyle.displayName(tool.name))"
             body = Self.preview(tool.summary)

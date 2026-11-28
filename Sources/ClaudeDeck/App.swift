@@ -372,7 +372,7 @@ struct MenuBarContent: View {
         HStack(spacing: 10) {
             StatusIcon(status: s.status)
             VStack(alignment: .leading, spacing: 1) {
-                Text(s.displayTitle).lineLimit(1)
+                Text(store.iconTitle(s)).lineLimit(1)
                 Text(s.projectName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)

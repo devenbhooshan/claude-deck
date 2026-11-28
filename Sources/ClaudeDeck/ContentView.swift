@@ -285,6 +285,9 @@ private struct Dialogs: ViewModifier {
                      ? "Sends /rename to the session, so the name also shows in Claude Code and /resume."
                      : "Saves the name to the session's transcript, so it also shows in /resume.")
             }
+            .sheet(item: Binding(get: { store.iconTarget }, set: { store.iconTarget = $0 })) { s in
+                SessionIconSheet(session: s)
+            }
             .onChange(of: store.renameTarget?.id) {
                 newName = store.renameTarget?.displayTitle ?? ""
             }
@@ -402,6 +405,7 @@ extension ContentView {
             Button("Rename…") { store.renameTarget = s }
             Button("Fork…") { store.forkTarget = s }
         }
+        Button(store.icon(s) == nil ? "Set Icon…" : "Change Icon…") { store.iconTarget = s }
         if s.isLive {
             Menu("CI & Deploy") { CIMenuItems(session: s) }
             if !s.isBackground {
@@ -557,7 +561,7 @@ struct SessionRow<Accessory: View>: View {
             StatusIcon(status: session.status)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(session.displayTitle)
+                    Text(store.iconTitle(session))
                         .font(.body.weight(session.status == .waiting || unread > 0 ? .semibold : .regular))
                         .lineLimit(1)
                     if session.isLive && session.sessionId == store.coordinatorId { CoordinatorBadge() }

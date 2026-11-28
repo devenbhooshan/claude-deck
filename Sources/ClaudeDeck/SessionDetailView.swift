@@ -198,7 +198,7 @@ struct SessionDetailView: View {
             model.start(url: transcript, focus: focus)
             if focus?.offset == nil, focus != nil { store.focus = nil }
         }
-        .navigationTitle(session.displayTitle)
+        .navigationTitle(store.iconTitle(session))
         .navigationSubtitle(subtitle)
         .toolbar { toolbar }
         .onAppear {
@@ -318,6 +318,8 @@ struct SessionDetailView: View {
                     Button("Fork…") { store.forkTarget = session }
                         .help("Start a new session with a copy of this conversation; this one carries on unchanged")
                 }
+                Button(store.icon(session) == nil ? "Set Icon…" : "Change Icon…") { store.iconTarget = session }
+                    .help("An emoji next to its name, so you can spot it in the sidebar, dock and notifications")
                 if !session.isLive && !session.isBackground {
                     Button(session.isDeckRun ? "Resume in Ghostty" : "Resume in Deck") {
                         if session.isDeckRun { store.resumeInGhostty(session) } else { store.resumeInDeck(session) }

@@ -288,6 +288,7 @@ struct DockView: View {
 
 /// A prompt waiting on you: which session, what it wants, and one-click Allow / Deny.
 private struct WaitingCard: View {
+    @Environment(SessionStore.self) private var store
     let session: Session
     let number: Int?
 
@@ -295,7 +296,7 @@ private struct WaitingCard: View {
         HStack(spacing: 8) {
             StatusIcon(status: .waiting, size: 20)
             VStack(alignment: .leading, spacing: 1) {
-                Text(number.map { "\($0). \(session.displayTitle)" } ?? session.displayTitle)
+                Text(number.map { "\($0). \(store.iconTitle(session))" } ?? store.iconTitle(session))
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
                 Text(request)
@@ -321,6 +322,7 @@ private struct WaitingCard: View {
 
 /// New replies you haven't read: which session, the latest one, and how many. Clicking opens it.
 private struct UnreadCard: View {
+    @Environment(SessionStore.self) private var store
     let session: Session
     let number: Int?
     let count: Int
@@ -332,7 +334,7 @@ private struct UnreadCard: View {
                 .foregroundStyle(Theme.accent)
                 .frame(width: 20, height: 20)
             VStack(alignment: .leading, spacing: 1) {
-                Text(number.map { "\($0). \(session.displayTitle)" } ?? session.displayTitle)
+                Text(number.map { "\($0). \(store.iconTitle(session))" } ?? store.iconTitle(session))
                     .font(.callout.weight(.semibold))
                     .lineLimit(1)
                 Text(session.lastReply ?? "New reply")

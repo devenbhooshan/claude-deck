@@ -115,6 +115,23 @@ final class SessionStore {
         if on { mutedIds.insert(s.sessionId) } else { mutedIds.remove(s.sessionId) }
     }
 
+    /// The emoji you gave each session, by session id (see `SessionIcon`).
+    private(set) var icons = UserDefaults.standard.dictionary(forKey: "sessionIcons") as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(icons, forKey: "sessionIcons") }
+    }
+    /// The session whose icon is being picked.
+    var iconTarget: Session?
+
+    func icon(_ s: Session) -> String? { icons[s.sessionId] }
+
+    /// The session's name with its icon in front, for anywhere it's listed.
+    func iconTitle(_ s: Session) -> String { SessionIcon.titled(s.displayTitle, icon: icon(s)) }
+
+    /// Sets the icon to the first emoji in `text`, or clears it when there's none.
+    func setIcon(_ s: Session, _ text: String?) {
+        icons[s.sessionId] = text.flatMap(SessionIcon.normalize)
+    }
+
     /// Handoffs you've sent, and handoffs and questions you've dismissed, by key (kept across launches).
     private(set) var sentHandoffs = Set(UserDefaults.standard.stringArray(forKey: "sentHandoffs") ?? []) {
         didSet { UserDefaults.standard.set(Array(sentHandoffs.suffix(300)), forKey: "sentHandoffs") }
@@ -1224,7 +1241,7 @@ final class SessionStore {
 
     private func notify(_ s: Session) {
         guard !isMuted(s) else { return }
-        let text = NotificationText(for: s)
+        let text = NotificationText(for: s, icon: icon(s))
         let content = UNMutableNotificationContent()
         content.title = text.title
         if let subtitle = text.subtitle { content.subtitle = subtitle }

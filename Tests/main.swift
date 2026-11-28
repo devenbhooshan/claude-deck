@@ -12,7 +12,7 @@ let suites: [(String, () -> Void)] = [
     ("Background tasks", backgroundTaskTests), ("Unread replies", unreadTests), ("Policies", policyTests), ("Policy history & suggestions", policyHistoryTests), ("Policy files & hook", policyIOTests), ("File links", fileLinkTests), ("Earlier history", historyTests), ("Markdown editor", markdownEditorTests), ("Drafts", draftTests), ("Image zoom", imageZoomTests), ("Image zoom input", imageZoomInputTests), ("Routines", routineTests), ("Coordination", coordinationTests), ("CI status", ciStatusTests),
     ("Screenshot attach", screenshotAttachTests), ("Snippets", snippetTests), ("Snippet suggestions", snippetSuggestionTests),
     ("Task board edits", taskBoardTests), ("Fleet digest", fleetDigestTests),
-    ("Background agents", backgroundAgentTests), ("Daily budget", dailyBudgetTests),
+    ("Background agents", backgroundAgentTests), ("Daily budget", dailyBudgetTests), ("Session icons", sessionIconTests),
     ("Deck-run sessions", headlessTests), ("Deck-run list", deckRunTests), ("Deck-run surroundings", deckRunSurroundTests), ("Shell PATH", shellPathTests), ("Deck-run loading", deckRunLoaderTests),
 ]
 for (name, run) in suites {

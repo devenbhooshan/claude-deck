@@ -117,7 +117,7 @@ private struct InboxCard: View {
             HStack(spacing: 8) {
                 StatusIcon(status: isRunning ? session.status : .ended, size: 20)
                 Button { store.selectedId = session.id } label: {
-                    Text(session.displayTitle).font(.headline)
+                    Text(store.iconTitle(session)).font(.headline)
                 }
                 .buttonStyle(.deckPlain)
                 .help("Open this session")
@@ -709,7 +709,7 @@ private struct TaskRow: View {
             Button { store.selectedId = s.id } label: {
                 HStack(spacing: 4) {
                     Circle().fill(Theme.color(s.status)).frame(width: 6, height: 6)
-                    Text(s.displayTitle).lineLimit(1)
+                    Text(store.iconTitle(s)).lineLimit(1)
                     Text("· \(s.status == .waiting ? "needs you" : s.status.label.lowercased())").foregroundStyle(.tertiary)
                 }
                 .font(.caption)
