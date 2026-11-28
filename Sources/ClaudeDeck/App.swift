@@ -218,6 +218,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
+    /// Sessions Deck runs end when Deck quits: say so first, and offer them back next time.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            let host = DeckRunHost.shared
+            guard host.runningCount > 0 else { return .terminateNow }
+            let alert = NSAlert()
+            let count = host.runningCount
+            alert.messageText = count == 1 ? "A session is running in Deck" : "\(count) sessions are running in Deck"
+            let working = host.working.count
+            alert.informativeText = (working > 0
+                ? "\(working == 1 ? "One is" : "\(working) are") working or waiting on you, and will be stopped. "
+                : "") + "Quitting ends \(count == 1 ? "it" : "them"). Conversations are kept, and Deck offers to resume \(count == 1 ? "it" : "them") when you open it again."
+            alert.addButton(withTitle: "Quit")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+            Task { @MainActor in
+                await host.endAllForQuit()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag { MainActor.assumeIsolated { store?.bringToFront() } }
         return true

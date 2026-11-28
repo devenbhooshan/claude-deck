@@ -128,6 +128,9 @@ struct PolicyEvent: Codable, Equatable {
     var rule: String
     var decision: PolicyDecision
     var subject: String
+    /// The tool call it decided, so Deck can show on that call which policy let it through.
+    /// Missing from entries written before it was recorded.
+    var toolUseId: String? = nil
 }
 
 enum Policies {
@@ -338,7 +341,8 @@ enum Policies {
         let cwd = obj["cwd"] as? String ?? ""
         guard let rule = evaluate(tool: tool, input: input, cwd: cwd, settings: load()) else { return nil }
         log(PolicyEvent(at: Date(), session: obj["session_id"] as? String ?? "", cwd: cwd,
-                        tool: tool, rule: rule.id, decision: rule.decision, subject: String(subject(of: input).prefix(500))))
+                        tool: tool, rule: rule.id, decision: rule.decision, subject: String(subject(of: input).prefix(500)),
+                        toolUseId: obj["tool_use_id"] as? String))
         return hookOutput(for: rule)
     }
 
@@ -376,6 +380,18 @@ enum Policies {
         } else {
             try? line.write(to: logURL)
         }
+    }
+
+    /// The tool calls a policy let through without asking, by tool call id, with that policy's
+    /// name (its id if it has since been deleted). Only allows: an ask still asks you, and a deny
+    /// shows its reason in the call's result.
+    static func allowedCalls(_ events: [PolicyEvent], settings: PolicySettings) -> [String: String] {
+        let names = Dictionary((builtins + settings.rules).map { ($0.id, $0.name) }) { first, _ in first }
+        var out: [String: String] = [:]
+        for e in events where e.decision == .allow {
+            if let id = e.toolUseId { out[id] = names[e.rule] ?? e.rule }
+        }
+        return out
     }
 
     /// The newest `limit` decisions, newest first.

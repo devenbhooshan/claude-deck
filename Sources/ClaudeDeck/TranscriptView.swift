@@ -18,6 +18,12 @@ struct TranscriptView: View {
     /// Commands Claude left running in the background, and how to stop one.
     var background: [BackgroundTask] = []
     var onStopTask: ((BackgroundTask) -> Void)? = nil
+    /// Claude's reply as it streams in (a session Deck runs), until the transcript has it.
+    var live: String? = nil
+    /// Messages Deck is holding until Claude's turn ends (a session Deck runs), shown as queued.
+    var held: [String]? = nil
+    /// Tool calls one of Deck's policies allowed without asking: call id → policy name.
+    var policyAllowed: [String: String] = [:]
 
     /// The last tool call, if it has no result yet. Older unresolved calls were interrupted.
     private var openTool: ToolCall? {
@@ -39,10 +45,11 @@ struct TranscriptView: View {
 
     var body: some View {
         TranscriptTextView(content: TranscriptContent(
-            blocks: model.blocks, results: model.results, queued: model.queued, outgoing: model.outgoing,
+            blocks: model.blocks, results: model.results, queued: held ?? model.queued, outgoing: model.outgoing,
             cwd: cwd, status: status,
             openToolId: status == .busy || status == .waiting ? openTool?.id : nil,
-            loaded: model.loaded, focus: model.focusText, hasEarlier: model.hasEarlier),
+            loaded: model.loaded, focus: model.focusText, hasEarlier: model.hasEarlier,
+            live: live, policyAllowed: policyAllowed),
                            placeKey: placeKey, onReachTop: { model.loadEarlier() }, onRemoveQueued: onRemoveQueued)
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
             .safeAreaInset(edge: .bottom, spacing: 0) {

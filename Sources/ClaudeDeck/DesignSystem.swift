@@ -81,9 +81,14 @@ struct ApprovalButtons: View {
                 Button("Allow") { store.respond(session, key: "enter") }
                     .buttonStyle(.deck(.primary, size: size))
                     .help("Allow once (⌥⌘↩ from any app)")
-                Button("Always Allow") { store.respond(session, key: "2") }
-                    .buttonStyle(.deck(.secondary, size: size))
-                    .help("Allow, and don't ask again for this (option 2)")
+                // In a session Deck runs, only when Claude Code offered a rule to add, and it says which.
+                if !session.isDeckRun || !session.pendingRules.isEmpty {
+                    Button("Always Allow") { store.respond(session, key: "2") }
+                        .buttonStyle(.deck(.secondary, size: size))
+                        .help(session.isDeckRun
+                              ? "Allow, and add \(session.pendingRules.joined(separator: ", ")) to this project's allowed rules"
+                              : "Allow, and don't ask again for this (option 2)")
+                }
                 Button("Deny") { store.respond(session, key: "escape") }
                     .buttonStyle(.deck(.secondary, size: size))
                     .help("Deny (⌥⌘⌫ from any app)")
@@ -184,7 +189,12 @@ struct OpenTerminalButton: View {
         Button {
             store.openTerminal(session)
         } label: {
-            Label(label, systemImage: "apple.terminal")
+            // A session Deck runs is answered here, in its conversation.
+            if session.isDeckRun {
+                Label(label == "Open Terminal" ? "Open" : "Answer", systemImage: "rectangle.stack")
+            } else {
+                Label(label, systemImage: "apple.terminal")
+            }
         }
     }
 }
@@ -411,7 +421,7 @@ struct QuickApproval: View {
                 }
             }
         } else {
-            Button("Answer") { store.openTerminal(session) }
+            Button("Answer") { store.openTerminal(session) } // a session Deck runs opens in Deck
                 .buttonStyle(.deck(.secondary, size: .mini))
                 .help("This prompt is answered in the terminal")
         }

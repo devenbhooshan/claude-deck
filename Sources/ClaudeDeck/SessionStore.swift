@@ -69,6 +69,20 @@ final class SessionStore {
     /// The session whose repo's deploy-status command is being edited.
     var deployCommandTarget: Session?
 
+    // MARK: Sessions Deck runs
+
+    /// The sessions Deck runs itself (`claude -p` with stream-json), not in a terminal.
+    let deckRuns = DeckRunHost.shared
+    /// Sessions that were running in Deck when it last quit, offered back once at launch.
+    var resumeOffer: [DeckRun] = []
+    /// Tool calls one of Deck's policies allowed without asking (any session): call id → policy name.
+    private(set) var policyAllowed: [String: String] = [:]
+    private var policyLogDate: Date?
+    /// Where New Session starts Claude: in Deck (the default) or in a Ghostty window.
+    var newSessionInDeck = UserDefaults.standard.object(forKey: "newSessionInDeck") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(newSessionInDeck, forKey: "newSessionInDeck") }
+    }
+
     // MARK: Coordinating sessions
 
     /// Sidebar ids of the Needs You list and the messages between sessions.
@@ -548,14 +562,29 @@ final class SessionStore {
             .filter { var dir: ObjCBool = false; return FileManager.default.fileExists(atPath: $0, isDirectory: &dir) && dir.boolValue }
     }
 
-    /// Starts Claude in a folder, new or as a fork of `source`.
-    func startSession(in folder: String, _ options: SessionLaunch, forking source: Session? = nil) {
+    /// Starts Claude in a folder, new or as a fork of `source`: in Deck (`inDeck`, else your New
+    /// Session default) or in a Ghostty window. Remote Control needs a terminal, so it's always Ghostty.
+    func startSession(in folder: String, _ options: SessionLaunch, forking source: Session? = nil, inDeck: Bool? = nil) {
         var launch = options
         launch.sessionId = UUID().uuidString.lowercased()
         launch.fork = source?.sessionId
+        if let url = source?.transcriptURL { forkedFrom[launch.sessionId!] = url }
+        if (inDeck ?? newSessionInDeck) && !launch.remoteControl {
+            let headless = HeadlessLaunch(sessionId: launch.sessionId!, fork: launch.fork, name: launch.name,
+                                          addDirs: [AttachmentStore.dir.path])
+            do {
+                try deckRuns.start(in: folder, headless, firstMessage: launch.prompt)
+                selectedId = launch.sessionId
+                HUD.show(source.map { "Forked \($0.displayTitle)" } ?? "Started Claude in Deck", detail: Theme.shortPath(folder),
+                         symbol: source != nil ? "arrow.triangle.branch" : "plus.circle.fill", tint: Theme.accent)
+                refresh()
+            } catch {
+                lastError = error.localizedDescription
+            }
+            return
+        }
         let start = StartingSession(sessionId: launch.sessionId!, folder: folder, name: launch.name, at: Date())
         starting = start
-        if let url = source?.transcriptURL { forkedFrom[launch.sessionId!] = url }
         Task {
             do {
                 let terminal = try await Ghostty.newSession(in: folder, launch)
@@ -755,10 +784,96 @@ final class SessionStore {
     func forgetStarting() { starting = nil }
 
     func openTerminal(_ s: Session) {
+        // A session Deck runs has no terminal: its place is here.
+        if s.isDeckRun {
+            selectedId = s.id
+            bringToFront()
+            return
+        }
         guard !refuseBackground(s) else { return }
         Task {
             do { try await Ghostty.focus(s) } catch { noteDetached(s, error); lastError = error.localizedDescription }
         }
+    }
+
+    /// Your answer to a prompt in a session Deck runs: a question's picks, a plan decision, or a
+    /// deny with a reason. Only from what you clicked.
+    func answer(_ s: Session, _ answer: PermissionAnswer) {
+        answered[s.id] = Date()
+        do {
+            try DeckRunDriver.answer(answer, for: s)
+        } catch {
+            answered[s.id] = nil
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// The messages you sent while Claude was working, held until its turn ends.
+    func held(_ s: Session) -> [String] {
+        deckRuns.run(for: s.sessionId)?.state.held.map(\.text) ?? []
+    }
+
+    /// Ends a session Deck runs and resumes it in a Ghostty window. Only between turns.
+    func moveToGhostty(_ s: Session) {
+        guard s.isDeckRun, s.isLive else { return }
+        guard s.status == .idle else { lastError = "Claude is working or waiting on you. Move it once it's idle."; return }
+        HUD.show("Moving to Ghostty", detail: s.displayTitle, symbol: "apple.terminal", tint: Theme.accent)
+        Task {
+            await DeckRunDriver.end(s)
+            DeckRuns.forget(s.sessionId)
+            var inTerminal = s
+            inTerminal.isDeckRun = false
+            do { try await Ghostty.resume(inTerminal) } catch { lastError = error.localizedDescription }
+            lastRecentScan = .distantPast
+            refresh()
+        }
+    }
+
+    /// Ends a session running in Ghostty and resumes it in Deck. Only between turns.
+    func moveIntoDeck(_ s: Session) {
+        guard !s.isDeckRun, s.isLive, !s.isBackground else { return }
+        guard s.status == .idle else { lastError = "Claude is working or waiting on you. Move it once it's idle."; return }
+        HUD.show("Moving into Deck", detail: s.displayTitle, symbol: "rectangle.stack", tint: Theme.accent)
+        Task {
+            guard await endNow(s) else { return }
+            resumeInDeck(s)
+        }
+    }
+
+    /// Resumes an ended session in Deck.
+    func resumeInDeck(_ s: Session) {
+        var ours = s
+        ours.isDeckRun = true
+        do {
+            try DeckRunDriver.resume(ours)
+            selectedId = s.id
+            refresh()
+        } catch { lastError = error.localizedDescription }
+    }
+
+    /// Resumes an ended session in a Ghostty window, even one Deck ran.
+    func resumeInGhostty(_ s: Session) {
+        var inTerminal = s
+        inTerminal.isDeckRun = false
+        DeckRuns.forget(s.sessionId)
+        Task {
+            do { try await Ghostty.resume(inTerminal) } catch { lastError = error.localizedDescription }
+        }
+    }
+
+    /// Resumes the sessions that were running in Deck when it last quit (or forgets them).
+    func answerResumeOffer(resume: Bool) {
+        let offer = resumeOffer
+        resumeOffer = []
+        DeckRuns.setResumeOnLaunch([])
+        guard resume else { return }
+        for run in offer {
+            do {
+                try deckRuns.start(in: run.cwd, HeadlessLaunch(sessionId: run.sessionId, resume: true, name: run.name ?? "",
+                                                               addDirs: [AttachmentStore.dir.path]))
+            } catch { lastError = error.localizedDescription }
+        }
+        refresh()
     }
 
     func select(offset: Int) {
@@ -818,6 +933,7 @@ final class SessionStore {
 
     func start() {
         AttachmentStore.purge()
+        startDeckRuns()
         routines.onChange = { [weak self] in
             guard let self else { return }
             updateBadge()
@@ -851,6 +967,43 @@ final class SessionStore {
         }
     }
 
+    /// Re-reads which calls a policy allowed, when the policy log has changed.
+    private func refreshPolicyAllowed() {
+        let date = try? Policies.logURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        guard date != policyLogDate else { return }
+        policyLogDate = date
+        Task.detached(priority: .utility) {
+            let allowed = Policies.allowedCalls(Policies.recent(limit: 2000), settings: Policies.load())
+            await MainActor.run { if self.policyAllowed != allowed { self.policyAllowed = allowed } }
+        }
+    }
+
+    /// Hooks up the sessions Deck runs, and offers back any that were running when Deck last quit.
+    private func startDeckRuns() {
+        deckRuns.onChange = { [weak self] in self?.scheduleRefresh() }
+        deckRuns.onExited = { [weak self] in
+            // Straight into Recent, rather than at the next scan.
+            self?.lastRecentScan = .distantPast
+            self?.scheduleRefresh()
+        }
+        deckRuns.onCrash = { [weak self] name, detail in
+            self?.lastError = "\(name) stopped unexpectedly. \(detail)"
+        }
+        deckRuns.onReturned = { [weak self] sessionId, texts in
+            guard let self, !texts.isEmpty else { return }
+            let text = texts.joined(separator: "\n\n")
+            if selectedId == sessionId {
+                composerInsert = text
+            } else {
+                Drafts.update(sessionId) { $0.text = $0.text.isEmpty ? text : $0.text + "\n\n" + text }
+            }
+            HUD.show("Your queued messages are back in the message box", detail: nil, symbol: "arrow.uturn.backward", tint: Theme.accent)
+        }
+        resumeOffer = DeckRuns.toResume
+        // Reading your shell's PATH takes a moment: do it now, not when the first session starts.
+        Task.detached(priority: .utility) { _ = DeckRunHost.path }
+    }
+
     /// Coalesces bursts of file events into one refresh.
     private func scheduleRefresh() {
         guard !refreshPending else { return }
@@ -868,12 +1021,25 @@ final class SessionStore {
         if scanRecent { lastRecentScan = Date() }
         let cache = titleCache
         let agents = agents, attached = attached
+        // Sessions Deck runs: their state from Deck's own connection to them, read here on the main actor.
+        let runs = deckRuns.snapshots
+        refreshPolicyAllowed()
         Task.detached(priority: .utility) {
             let (loaded, liveUpdates) = SessionLoader.loadLive(cache: cache)
-            let (live, exited, exitedUpdates) = BackgroundAgents.merge(live: loaded, agents: agents, cache: cache, attached: attached)
-            let recent = scanRecent ? SessionLoader.loadRecent(excluding: Set(live.map(\.sessionId)), cache: cache) : nil
+            let (terminal, exited, exitedUpdates) = BackgroundAgents.merge(live: loaded, agents: agents, cache: cache, attached: attached)
+            var updates = liveUpdates.merging(exitedUpdates) { a, _ in a }
+            var ours: [Session] = []
+            for run in runs {
+                let (s, update) = SessionLoader.deckRun(run, cache: cache)
+                if let update, let path = s.transcriptURL?.path { updates[path] = update }
+                ours.append(s)
+            }
+            let live = (terminal + ours).sorted(by: SessionLoader.startOrder)
+            let recent = scanRecent
+                ? SessionLoader.loadRecent(excluding: Set(live.map(\.sessionId)), cache: cache, deckRuns: DeckRuns.ids) : nil
+            let allUpdates = updates
             await MainActor.run {
-                self.apply(live: live, recent: recent, exited: exited, cacheUpdates: liveUpdates.merging(exitedUpdates) { a, _ in a })
+                self.apply(live: live, recent: recent, exited: exited, cacheUpdates: allUpdates)
             }
         }
     }

@@ -83,12 +83,14 @@ enum Ghostty {
 
     /// Resolves and caches the session's terminal ahead of time so the first action is instant.
     static func prewarm(_ session: Session) async {
+        guard !session.isDeckRun else { return }
         _ = try? await terminalId(for: session)
     }
 
     /// Types a message (as typed input, not a paste, so Claude treats it as yours) and presses Return.
     /// Images are pasted as file paths first, which Claude Code turns into image attachments.
     static func send(text: String, images: [URL] = [], to session: Session) async throws {
+        if session.isDeckRun { return try await DeckRunDriver.send(text: text, images: images, to: session) }
         guard PromptGuard.canType(session.pid.flatMap(SessionLoader.record(pid:))) else { throw Failure.promptOpen }
         let typed = text.isEmpty ? "" : Safety.typedTextAction(text)
         try await act(on: session, """
@@ -109,6 +111,7 @@ enum Ghostty {
 
     /// Presses a key in the session's permission dialog, only if it's still the one you saw.
     static func press(key: String, on session: Session, expectedSince: Double?) async throws {
+        if session.isDeckRun { return try await DeckRunDriver.press(key: key, on: session, expectedSince: expectedSince) }
         let record = session.pid.flatMap(SessionLoader.record(pid:))
         guard PromptGuard.canAnswer(record, expectedSince: expectedSince) else { throw Failure.promptChanged }
         // Ghostty's `send key` has no name for digit keys, so option numbers ("2" = Always Allow)
@@ -129,6 +132,7 @@ enum Ghostty {
     /// while Claude is mid-step. Ghostty's `send key` has no arrow keys, so ↑ is typed as its escape
     /// sequence, passed in rather than written in the script, where AppleScript would reject `\x`.
     static func setRemoteControl(_ on: Bool, for session: Session) async throws {
+        if session.isDeckRun { throw DeckRunHost.Failure(message: "Remote Control needs a terminal. Move this session to Ghostty first (More ▸ Move to Ghostty).") }
         guard PromptGuard.canType(session.pid.flatMap(SessionLoader.record(pid:))) else { throw Failure.promptOpen }
         try await act(on: session, """
               perform action "text:/remote-control" on t
@@ -147,6 +151,7 @@ enum Ghostty {
 
     /// Stops Claude's current step (Esc), only if it's still working.
     static func interrupt(_ session: Session) async throws {
+        if session.isDeckRun { return try await DeckRunDriver.interrupt(session) }
         guard PromptGuard.canInterrupt(session.pid.flatMap(SessionLoader.record(pid:))) else { throw Failure.notWorking }
         try await act(on: session, """
               send key "escape" to t
@@ -157,6 +162,7 @@ enum Ghostty {
     /// still working: at the prompt Ctrl+B would move the cursor. Ghostty's `send key` takes no
     /// modifiers, so it's typed as its control character, passed in like the ↑ above.
     static func background(_ session: Session) async throws {
+        if session.isDeckRun { throw DeckRunHost.Failure(message: "Moving a running command to the background needs a terminal, so Deck can't do it for this session.") }
         guard PromptGuard.canInterrupt(session.pid.flatMap(SessionLoader.record(pid:))) else { throw Failure.notWorking }
         try await act(on: session, """
               perform action (item 4 of argv) on t
@@ -168,6 +174,7 @@ enum Ghostty {
     /// retyping anything, or the kept messages would be sent twice.
     static func removeQueued(_ text: String, from queued: [String], in session: Session,
                              pulledBack: @MainActor () -> Bool) async throws {
+        if session.isDeckRun { return try await DeckRunDriver.removeQueued(text, in: session) }
         let kept = QueuedMessages.without(text, in: queued)
         guard !kept.contains(where: QueuedMessages.hasImage) else { throw Failure.queuedImage }
         guard PromptGuard.canInterrupt(session.pid.flatMap(SessionLoader.record(pid:))) else { throw Failure.queueTaken }
@@ -202,6 +209,7 @@ enum Ghostty {
     /// settings: types /exit, waits for the process to quit, then runs `claude --resume <id>` in
     /// the same shell (keeping its well-known launch flags).
     static func restart(_ session: Session) async throws {
+        if session.isDeckRun { return try await DeckRunDriver.restart(session) }
         guard !session.isBackground else { throw Failure.background }
         guard let pid = session.pid, PromptGuard.canRestart(SessionLoader.record(pid: pid)) else { throw Failure.notIdle }
         guard let command = Safety.resumeCommand(sessionId: session.sessionId, originalArgs: arguments(of: pid), addDirs: readable)
@@ -235,6 +243,7 @@ enum Ghostty {
     /// Ends a session: stops Claude's current step or dismisses its prompt (Esc), quits it with
     /// /exit, and once it has quit closes its terminal (only if it's still in the session's folder).
     static func end(_ session: Session) async throws {
+        if session.isDeckRun { return await DeckRunDriver.end(session) }
         guard !session.isBackground else { throw Failure.background }
         guard let pid = session.pid, SessionLoader.isAlive(pid) else { return }
         // Back to Claude's prompt first: /exit can only be typed there.
@@ -310,6 +319,7 @@ enum Ghostty {
     }
 
     static func focus(_ session: Session) async throws {
+        if session.isDeckRun { throw await DeckRunDriver.noTerminal }
         try await act(on: session, """
               focus t
               activate
@@ -322,6 +332,7 @@ enum Ghostty {
     private static var readable: [String] { [AttachmentStore.dir.path] }
 
     static func resume(_ session: Session) async throws {
+        if session.isDeckRun { return try await DeckRunDriver.resume(session) }
         // `--resume` on a background session starts a copy of it.
         guard !session.isBackground else { throw Failure.background }
         // The id is typed into a shell, so it must be exactly a session id.

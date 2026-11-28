@@ -38,11 +38,16 @@ struct TranscriptContent {
     var hasEarlier = false
     /// Handoffs you've sent (their keys), shown as sent.
     var sentHandoffs: Set<String> = []
+    /// Claude's reply as it streams (a session Deck runs), shown after the transcript until the
+    /// transcript has it.
+    var live: String? = nil
+    /// Tool calls one of Deck's policies allowed without asking: call id → the policy's name.
+    var policyAllowed: [String: String] = [:]
 
     /// Cheap fingerprint so the text is only rebuilt when something visible changed.
     var signature: String {
         "\(blocks.count)|\(blocks.first?.id ?? "")|\(hasEarlier)|\(blocks.last?.id ?? "")|\(lastToolCount)|\(results.count)|\(queued.joined(separator: "\u{1}"))|"
-            + "\(outgoing.map { "\($0.id)\($0.delivered)" }.joined())|\(status)|\(openToolId ?? "")|\(loaded)|\(focus ?? "")|\(sentHandoffs.count)"
+            + "\(outgoing.map { "\($0.id)\($0.delivered)" }.joined())|\(status)|\(openToolId ?? "")|\(loaded)|\(focus ?? "")|\(sentHandoffs.count)|\(live?.count ?? -1)|\(policyAllowed.count)"
     }
 
     private var lastToolCount: Int {
@@ -477,6 +482,7 @@ struct TranscriptRenderer {
                 }
             }
         }
+        if let live = c.live { out.append(assistant(live)) }
         for (i, q) in c.queued.enumerated() {
             // Only while Claude is working: at a dialog, ↑ would move the highlighted option.
             out.append(bubble(q, images: [], caption: "Queued until Claude finishes its current step", dashed: true,
@@ -1014,6 +1020,9 @@ struct TranscriptRenderer {
                                       range: NSRange(location: 0, length: command.length - 1))
                 out.append(command)
             }
+            if let policy = c.policyAllowed[call.id] {
+                out.append(policyNote(policy, in: card))
+            }
 
             if expanded.contains(call.id) {
                 let detailStyle = paragraph { s in
@@ -1040,6 +1049,21 @@ struct TranscriptRenderer {
             }
         }
         return out
+    }
+
+    /// Under a tool call one of Deck's policies let through without asking: which one.
+    private func policyNote(_ name: String, in card: NSTextBlock) -> NSAttributedString {
+        let style = paragraph { s in
+            s.textBlocks = [card]
+            s.headIndent = 22
+            s.firstLineHeadIndent = 22
+            s.paragraphSpacing = 4
+            s.lineSpacing = 0
+        }
+        return NSAttributedString(string: "Allowed by policy \u{201C}\(name)\u{201D}\n", attributes: [
+            .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: Palette.success,
+            .paragraphStyle: style, .toolTip: "One of Deck's policies allowed this without asking you",
+        ])
     }
 
     /// A diff inside a tool card: one full-width tinted row per line, with +/− gutters.

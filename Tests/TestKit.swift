@@ -49,6 +49,7 @@ struct Sandbox {
         ActivityIndex.dir = root.appendingPathComponent("activity")
         Policies.dir = root.appendingPathComponent("policies")
         Drafts.dir = root.appendingPathComponent("drafts")
+        DeckRuns.dir = root.appendingPathComponent("deckruns")
         Routines.dir = root.appendingPathComponent("routines")
         Routines.agentsDir = root.appendingPathComponent("LaunchAgents")
         try! FileManager.default.createDirectory(at: ClaudePaths.sessions, withIntermediateDirectories: true)

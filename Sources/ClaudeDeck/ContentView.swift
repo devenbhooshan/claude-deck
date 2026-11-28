@@ -270,6 +270,9 @@ private struct Dialogs: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .sheet(isPresented: Binding(get: { !store.resumeOffer.isEmpty }, set: { if !$0 { store.answerResumeOffer(resume: false) } })) {
+                ResumeOfferSheet()
+            }
             .alert("Rename Session", isPresented: renaming) {
                 TextField("Name", text: $newName)
                 Button("Rename") {
@@ -378,7 +381,9 @@ extension ContentView {
     func rowMenu(_ s: Session) -> some View {
         if s.status == .waiting && PromptGuard.canAnswerHere(s) && !store.isAnswered(s) {
             Button("Allow") { store.respond(s, key: "enter") }
-            Button("Always Allow (option 2)") { store.respond(s, key: "2") }
+            if !s.isDeckRun || !s.pendingRules.isEmpty {
+                Button(s.isDeckRun ? "Always Allow" : "Always Allow (option 2)") { store.respond(s, key: "2") }
+            }
             Button("Deny") { store.respond(s, key: "escape") }
             Divider()
         }
@@ -405,14 +410,21 @@ extension ContentView {
             }
             Toggle("Mute", isOn: Binding(get: { store.mutedIds.contains(s.sessionId) }, set: { store.setMuted(s, $0) }))
                 .disabled(store.focusOnCoordinator && s.sessionId != store.coordinatorId)
-            if !s.isBackground {
+            if !s.isBackground && !s.isDeckRun {
                 Toggle("Remote Control", isOn: Binding(get: { store.isRemote(s) }, set: { store.setRemote(s, on: $0) }))
             }
             if let url = s.remoteURL {
                 Button("Open on claude.ai") { NSWorkspace.shared.open(url) }
             }
-            if !s.isBackground {
+            if s.isDeckRun {
+                Button("Move to Ghostty") { store.moveToGhostty(s) }
+                    .disabled(s.status != .idle)
+            } else if !s.isBackground {
                 Button("Open Terminal") { store.openTerminal(s) }
+                Button("Move into Deck") { store.moveIntoDeck(s) }
+                    .disabled(s.status != .idle)
+            }
+            if !s.isBackground {
                 Button("Restart Session") { store.restart(s) }
                     .disabled(s.status != .idle || store.restarting != nil)
                 Button("End Session") { store.requestEnd(s) }

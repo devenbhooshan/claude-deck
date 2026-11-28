@@ -99,6 +99,12 @@ struct Session: Identifiable, Equatable {
     var agentState: AgentState? = nil
     /// A background session Deck opened a window for (`claude attach`): driven through that window only.
     var attached = false
+    /// Deck runs it itself (`claude -p` with stream-json): no terminal; messages, prompts and
+    /// interrupts go through Deck's own connection to it.
+    var isDeckRun = false
+    /// For a session Deck runs: the rules Always Allow would add for the open prompt. Empty: Claude
+    /// Code offered none, so there's no Always Allow.
+    var pendingRules: [String] = []
 
     var isLive: Bool { pid != nil }
     /// Whether Deck may drive it through a terminal (answer prompts, type, restart, end).

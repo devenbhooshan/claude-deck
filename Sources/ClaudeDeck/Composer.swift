@@ -30,10 +30,18 @@ struct Composer: View {
                    onStandingTap: { snippets.open(for: session) },
                    onAction: { if $0 == Snippets.manageCommand { snippets.open(for: session) } },
                    onSend: send) {
-            Button { store.openTerminal(session) } label: {
-                FooterLabel(title: "Open Terminal", systemImage: "apple.terminal")
+            if session.isDeckRun {
+                Button { store.moveToGhostty(session) } label: {
+                    FooterLabel(title: "Move to Ghostty", systemImage: "apple.terminal")
+                }
+                .disabled(session.status != .idle)
+                .help("This session runs in Deck. Move it to a Ghostty window for the terminal's own features (once Claude is idle)")
+            } else {
+                Button { store.openTerminal(session) } label: {
+                    FooterLabel(title: "Open Terminal", systemImage: "apple.terminal")
+                }
+                .help("Jump to this session's Ghostty terminal (⇧⌘T)")
             }
-            .help("Jump to this session's Ghostty terminal (⇧⌘T)")
             // A background session (typed into through the window Deck attached) is stopped, not ended.
             if session.isBackground {
                 Button { store.stopBackground(session) } label: {
@@ -109,6 +117,14 @@ struct Composer: View {
             store.showUsage = true
             return
         }
+        // A session Deck runs has its own End and history for /exit and /resume.
+        if session.isDeckRun && staged.isEmpty {
+            switch CommandCatalog.headlessAction(of: text) {
+            case .end: draft = ""; store.requestEnd(session); return
+            case .history: draft = ""; store.showHistory = true; return
+            case .send: break
+            }
+        }
         // Images are pasted as attachments; other files are named by path for Claude to read.
         // Snippets set to go with every message come first (shown by the chip over the box).
         let images = staged.filter(\.isImage)
@@ -116,20 +132,22 @@ struct Composer: View {
                                               files: staged.filter { !$0.isImage })
         // Show the message immediately; the terminal round trip happens in the background.
         let thumbs = images.compactMap { (try? Data(contentsOf: $0.url)).flatMap { TranscriptParser.thumbnail($0) } }
-        let outgoingId = model.addOutgoing(text: message, images: thumbs, whileBusy: session.status == .busy)
+        // Deck holds what you send to a session it runs while Claude works: it shows as queued.
+        let held = session.isDeckRun && session.status == .busy
+        let outgoingId: UUID? = held ? nil : model.addOutgoing(text: message, images: thumbs, whileBusy: session.status == .busy)
         draft = ""
         attachments = []
         Task {
             do {
                 try await Ghostty.send(text: message, images: images.map(\.url), to: session)
-                model.markDelivered(outgoingId)
+                if let outgoingId { model.markDelivered(outgoingId) }
                 // Commands like /model or /mcp open a menu in the terminal: bring it forward.
-                if kind == .terminal {
+                if kind == .terminal && !session.isDeckRun {
                     try? await Ghostty.focus(session)
                     HUD.show("\(text.split(separator: " ")[0]) opened in the terminal", symbol: "apple.terminal", tint: Theme.accent)
                 }
             } catch {
-                model.removeOutgoing(outgoingId)
+                if let outgoingId { model.removeOutgoing(outgoingId) }
                 if draft.isEmpty { draft = text }
                 attachments = staged + attachments
                 onError(error.localizedDescription)

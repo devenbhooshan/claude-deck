@@ -30,9 +30,7 @@ struct NewSessionSheet: View {
             Text(forking.map { "Fork \u{201C}\($0.displayTitle)\u{201D}" } ?? "New Claude session")
                 .font(.title3.weight(.semibold))
                 .lineLimit(2)
-            Text(forking == nil
-                 ? "Opens a Ghostty window in the folder and starts `\(Safety.launchCommand(launch) ?? "claude")`."
-                 : "Opens a Ghostty window in the folder with a copy of this conversation. The original carries on unchanged.")
+            Text(description)
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -49,7 +47,20 @@ struct NewSessionSheet: View {
                         .onSubmit(start)
                 }
                 .help("Shown in Deck, in /resume and, with Remote Control, in the Claude app")
-                Toggle(isOn: $remoteControl) {
+                HStack(spacing: 10) {
+                    Label("Run in", systemImage: "rectangle.stack")
+                        .fixedSize()
+                    Picker("", selection: Binding(get: { inDeck }, set: { store.newSessionInDeck = $0; if $0 { remoteControl = false } })) {
+                        Text("Deck").tag(true)
+                        Text("Ghostty").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 180)
+                    Spacer()
+                }
+                .help("Deck: replies stream in as Claude writes, and prompts come to Deck. Ghostty: a terminal window, with its own features (Remote Control, /rewind, live command output)")
+                Toggle(isOn: Binding(get: { remoteControl }, set: { remoteControl = $0; if $0 { store.newSessionInDeck = false } })) {
                     Label("Remote Control", systemImage: "iphone.radiowaves.left.and.right")
                 }
                 .toggleStyle(.switch)
@@ -121,8 +132,20 @@ struct NewSessionSheet: View {
         if let highlighted { start(in: highlighted) }
     }
 
+    /// Remote Control needs a terminal, so it always means Ghostty.
+    private var inDeck: Bool { store.newSessionInDeck && !remoteControl }
+
+    private var description: String {
+        switch (forking == nil, inDeck) {
+        case (true, true): "Starts Claude in the folder, running in Deck: replies stream in as Claude writes, and every prompt comes to you here."
+        case (true, false): "Opens a Ghostty window in the folder and starts `\(Safety.launchCommand(launch) ?? "claude")`."
+        case (false, true): "Starts a copy of this conversation in the folder, running in Deck. The original carries on unchanged."
+        case (false, false): "Opens a Ghostty window in the folder with a copy of this conversation. The original carries on unchanged."
+        }
+    }
+
     private func start(in folder: String) {
         dismiss()
-        store.startSession(in: folder, launch, forking: forking)
+        store.startSession(in: folder, launch, forking: forking, inDeck: inDeck)
     }
 }

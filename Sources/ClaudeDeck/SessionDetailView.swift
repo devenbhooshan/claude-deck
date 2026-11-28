@@ -70,6 +70,15 @@ final class TranscriptModel {
 
     func markdown(title: String) -> String { TranscriptExport.markdown(title: title, blocks: blocks) }
 
+    /// Claude's latest replies in the transcript, so a reply streaming in (a session Deck runs)
+    /// gives way to the transcript's copy once it's there.
+    var recentAssistantTexts: [String] {
+        blocks.suffix(12).compactMap { block in
+            if case .item(let item) = block, case .assistant(let text) = item.kind { return text }
+            return nil
+        }
+    }
+
     /// True from the moment you send until Claude reports it's working on it (or 15s pass).
     /// Kept separately from `outgoing`, which clears as soon as the message lands in the transcript,
     /// a moment before Claude Code marks the session busy; that gap made the working row flicker.
@@ -196,10 +205,10 @@ struct SessionDetailView: View {
             model.start(url: transcript, focus: store.focus?.sessionId == session.sessionId ? store.focus : nil)
             // Pointing at a reply is done once; switching back later returns to where you were.
             if store.focus?.sessionId == session.sessionId, store.focus?.offset == nil { store.focus = nil }
-            if session.isLive && session.canDrive { Task { await Ghostty.prewarm(session) } }
+            if session.isLive && session.canDrive && !session.isDeckRun { Task { await Ghostty.prewarm(session) } }
         }
         .onDisappear { model.stop() }
-        .alert("Couldn't reach the terminal", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+        .alert(session.isDeckRun ? "Couldn't do that" : "Couldn't reach the terminal", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") { error = nil }
         } message: {
             Text(error ?? "")
@@ -210,14 +219,22 @@ struct SessionDetailView: View {
         VStack(spacing: 0) {
             TranscriptView(model: model, placeKey: session.sessionId, cwd: session.cwd, status: session.status, statusSince: session.statusSince,
                            onStop: drivable ? { store.interrupt(session) } : nil,
-                           onBackground: drivable ? { store.background(session) } : nil,
+                           // Ctrl+B needs a terminal.
+                           onBackground: drivable && !session.isDeckRun ? { store.background(session) } : nil,
                            onRemoveQueued: drivable ? { store.removeQueued($0, in: session, model: model) } : nil,
                            background: session.background,
-                           onStopTask: session.isLive ? { store.stopTask($0, in: session) } : nil)
+                           onStopTask: session.isLive ? { store.stopTask($0, in: session) } : nil,
+                           live: liveReply, held: session.isDeckRun ? store.held(session) : nil,
+                           policyAllowed: store.policyAllowed)
                 .padding(.trailing, boardInset)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { conversationWidth = $0 }
                 .overlay(alignment: .bottom) {
-                    if session.status == .waiting && !store.isAnswered(session) {
+                    if session.status == .waiting && !store.isAnswered(session), let ask = deckRunAsk, ask.kind != .tool {
+                        DeckRunPromptCard(session: session, ask: ask)
+                            .id(ask.requestId)
+                            .padding(.horizontal, 20).padding(.bottom, 12)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else if session.status == .waiting && !store.isAnswered(session) {
                         PendingCard(session: session,
                                     tool: session.pendingTool.map { ($0.name, $0.summary) },
                                     diff: session.pendingTool?.diff,
@@ -237,7 +254,7 @@ struct SessionDetailView: View {
             } else if session.isLive {
                 Composer(session: session, model: model, attachments: $attachments, onError: { error = $0 })
             } else {
-                EndedBar { act { try await Ghostty.resume(session) } }
+                EndedBar(session: session)
             }
         }
         .animation(.snappy, value: session.status)
@@ -253,8 +270,20 @@ struct SessionDetailView: View {
         .modifier(AttachmentDrop(attachments: $attachments, enabled: drivable))
     }
 
-    /// Running and reachable through a terminal: a background session isn't.
+    /// Running and reachable through a terminal (or Deck's own connection): a background session isn't.
     private var drivable: Bool { session.isLive && session.canDrive }
+
+    /// A session Deck runs: the prompt waiting for you, as Claude Code sent it.
+    private var deckRunAsk: PermissionAsk? {
+        session.isDeckRun ? store.deckRuns.run(for: session.sessionId)?.state.asks.first : nil
+    }
+
+    /// Claude's reply as it streams in (a session Deck runs), until the transcript has it.
+    private var liveReply: String? {
+        guard session.isDeckRun, let run = store.deckRuns.run(for: session.sessionId) else { return nil }
+        _ = run.liveRevision
+        return run.state.live.visible(transcript: model.recentAssistantTexts)
+    }
 
     /// The session's conversation; for a fork without one yet, the one it copied.
     private var transcript: URL? { session.transcriptURL ?? store.forkedFrom[session.sessionId] }
@@ -264,24 +293,24 @@ struct SessionDetailView: View {
             : store.ending.contains(session.sessionId) ? "Ending…"
             : session.status == .waiting ? "Waiting for \(session.waitingFor ?? "you")" : session.status.label
         let remote = session.isLive && store.isRemote(session) ? " · Remote Control" : ""
-        let kind = session.isBackground ? " · Background" : ""
+        let kind = session.isBackground ? " · Background" : session.isDeckRun ? " · In Deck" : ""
         return "\(status)\(kind)\(remote) · \(Theme.shortPath(session.cwd))"
     }
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            if drivable {
+            if drivable && !session.isDeckRun {
                 RemoteControlToggle(session: session)
             }
             // Resuming a background session would start a copy of it.
             if !session.isLive && !session.isBackground {
                 Button {
-                    act { try await Ghostty.resume(session) }
+                    if session.isDeckRun { store.resumeInDeck(session) } else { act { try await Ghostty.resume(session) } }
                 } label: {
-                    Label("Resume in Ghostty", systemImage: "play.fill")
+                    Label(session.isDeckRun ? "Resume in Deck" : "Resume in Ghostty", systemImage: "play.fill")
                 }
-                .help("Open a Ghostty window running claude --resume")
+                .help(session.isDeckRun ? "Pick this conversation up again, running in Deck" : "Open a Ghostty window running claude --resume")
             }
             Menu {
                 if !session.isBackground {
@@ -289,13 +318,27 @@ struct SessionDetailView: View {
                     Button("Fork…") { store.forkTarget = session }
                         .help("Start a new session with a copy of this conversation; this one carries on unchanged")
                 }
+                if !session.isLive && !session.isBackground {
+                    Button(session.isDeckRun ? "Resume in Ghostty" : "Resume in Deck") {
+                        if session.isDeckRun { store.resumeInGhostty(session) } else { store.resumeInDeck(session) }
+                    }
+                }
                 if session.isLive && !session.isBackground {
                     Button("Restart Session") { store.restart(session) }
                         .disabled(session.status != .idle || store.restarting != nil)
                         .help("Quit and resume Claude here so new skills, MCP servers and settings load")
                     Button("End Session") { store.requestEnd(session) }
                         .disabled(store.ending.contains(session.sessionId))
-                        .help("Quit Claude and close its terminal (you can resume it later)")
+                        .help(session.isDeckRun ? "Quit Claude (you can resume it later)" : "Quit Claude and close its terminal (you can resume it later)")
+                    if session.isDeckRun {
+                        Button("Move to Ghostty") { store.moveToGhostty(session) }
+                            .disabled(session.status != .idle)
+                            .help("End it here and resume it in a Ghostty window, for the terminal's own features")
+                    } else {
+                        Button("Move into Deck") { store.moveIntoDeck(session) }
+                            .disabled(session.status != .idle)
+                            .help("End it in its terminal and resume it in Deck, where replies stream in as Claude writes")
+                    }
                     Menu("CI & Deploy") { CIMenuItems(session: session) }
                 }
                 Divider()
@@ -360,7 +403,7 @@ private struct PendingCard: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if session.canDrive {
+                if session.canDrive && !session.isDeckRun {
                     OpenTerminalButton(session: session)
                         .buttonStyle(.deck(.link))
                 }
@@ -409,6 +452,7 @@ private struct PendingCard: View {
             }
 
             ApprovalButtons(session: session, size: .large)
+            if session.isDeckRun && isPermission { DenyWithReason(session: session) }
         }
         .padding(14)
         .background {
@@ -460,14 +504,22 @@ private struct BackgroundBar: View {
 }
 
 private struct EndedBar: View {
-    let resume: () -> Void
+    @Environment(SessionStore.self) private var store
+    let session: Session
 
     var body: some View {
         HStack {
             Image(systemName: "moon.zzz").foregroundStyle(.secondary)
             Text("This session has ended.").foregroundStyle(.secondary)
             Spacer()
-            Button("Resume in Ghostty", action: resume).buttonStyle(.deck(.primary))
+            // Where it ran is the default; the other is always there.
+            if session.isDeckRun {
+                Button("Resume in Ghostty") { store.resumeInGhostty(session) }.buttonStyle(.deck(.secondary))
+                Button("Resume in Deck") { store.resumeInDeck(session) }.buttonStyle(.deck(.primary))
+            } else {
+                Button("Resume in Deck") { store.resumeInDeck(session) }.buttonStyle(.deck(.secondary))
+                Button("Resume in Ghostty") { store.resumeInGhostty(session) }.buttonStyle(.deck(.primary))
+            }
         }
         .padding(.horizontal, 20).padding(.vertical, 12)
         .background(.bar)

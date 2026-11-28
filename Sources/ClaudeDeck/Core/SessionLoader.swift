@@ -67,7 +67,34 @@ enum SessionLoader {
         (a.startedAt ?? .distantFuture, a.sessionId) < (b.startedAt ?? .distantFuture, b.sessionId)
     }
 
-    static func loadRecent(excluding: Set<String>, cache: [String: TitleInfo], now: Date = Date()) -> [Session] {
+    /// A session Deck runs, as the sidebar shows it: its state comes from Deck's own connection to
+    /// it, its title and replies from its transcript (once it has one).
+    static func deckRun(_ run: DeckRunSnapshot, cache: [String: TitleInfo]) -> (Session, TitleInfo?) {
+        let transcript = ClaudePaths.transcript(for: run.sessionId, cwd: run.cwd)
+        let (title, update, info) = details(for: transcript, cache: cache)
+        let status: SessionStatus = switch run.status {
+        case "waiting": .waiting
+        case "busy": .busy
+        default: .idle
+        }
+        let activeAt = transcript.flatMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+        var s = Session(sessionId: run.sessionId, pid: run.pid, cwd: run.cwd, name: run.name, title: title ?? run.title,
+                        status: status, waitingFor: run.ask?.waitingFor, updatedAt: activeAt ?? run.startedAt,
+                        transcriptURL: transcript, statusSince: run.statusSince, startedAt: run.startedAt,
+                        replies: info.replies, replyTexts: info.replyTexts, handoffs: info.handoffs, tasks: info.tasks,
+                        activeAt: activeAt)
+        s.isDeckRun = true
+        if let ask = run.ask, ask.kind == .tool {
+            s.pendingTool = ask.tool
+            s.pendingRules = ask.rules
+        }
+        return (s, update)
+    }
+
+    /// `deckRuns`: sessions Deck ran itself. Their transcripts are marked headless like a script's,
+    /// but they're yours, so they're listed (and marked as Deck's, to resume in Deck).
+    static func loadRecent(excluding: Set<String>, cache: [String: TitleInfo], now: Date = Date(),
+                           deckRuns: Set<String> = []) -> [Session] {
         let fm = FileManager.default
         guard let dirs = try? fm.contentsOfDirectory(at: ClaudePaths.projects, includingPropertiesForKeys: nil) else { return [] }
         let cutoff = now.addingTimeInterval(-7 * 86400)
@@ -83,12 +110,16 @@ enum SessionLoader {
             }
         }
         return found.sorted { $0.1 > $1.1 }.prefix(40).compactMap { url, mtime in
+            let id = url.deletingPathExtension().lastPathComponent
+            let ours = deckRuns.contains(id)
             // Script/SDK runs (`claude -p`) aren't sessions you'd reopen.
-            guard !isNonInteractive(url) else { return nil }
+            guard ours || !isNonInteractive(url) else { return nil }
             let (title, _) = title(for: url, cache: cache)
             guard let cwd = cwd(of: url) else { return nil }
-            return Session(sessionId: url.deletingPathExtension().lastPathComponent, pid: nil, cwd: cwd,
-                           name: nil, title: title, status: .ended, waitingFor: nil, updatedAt: mtime, transcriptURL: url)
+            var s = Session(sessionId: id, pid: nil, cwd: cwd,
+                            name: nil, title: title, status: .ended, waitingFor: nil, updatedAt: mtime, transcriptURL: url)
+            s.isDeckRun = ours
+            return s
         }
     }
 

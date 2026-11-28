@@ -159,7 +159,8 @@ enum PromptGuard {
     /// and the dialog's options mean what the buttons say.
     static func canAnswerHere(_ s: Session) -> Bool {
         guard s.canDrive, SessionNav.isPermission(s), let tool = s.pendingTool else { return false }
-        return hasStandardDialog(tool.name)
+        // A session Deck runs has no dialog: Allow and Deny are sent as exactly that.
+        return s.isDeckRun || hasStandardDialog(tool.name)
     }
 
     static func hasStandardDialog(_ toolName: String) -> Bool {

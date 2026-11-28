@@ -60,6 +60,26 @@ enum CommandCatalog {
         return builtIn.kind
     }
 
+    /// What a session Deck runs does with a message. Claude Code answers every command it can't run
+    /// without a terminal ("isn't available in this environment"), so all are sent, except the
+    /// two Deck has its own way of doing.
+    enum HeadlessAction: Equatable {
+        case send
+        /// `/exit`, `/quit`: End Session.
+        case end
+        /// `/resume`: Deck's own list of past sessions.
+        case history
+    }
+
+    static func headlessAction(of message: String) -> HeadlessAction {
+        let first = message.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ", maxSplits: 1).first.map(String.init)
+        switch first {
+        case "/exit", "/quit": return .end
+        case "/resume": return .history
+        default: return .send
+        }
+    }
+
     /// Custom commands (project, then global, then plugins), then skills, then built-ins.
     /// The first one with a given name wins, as in Claude Code.
     static func all(skills: [Skill], projectDir: String?, home: String = NSHomeDirectory()) -> [SlashCommand] {
