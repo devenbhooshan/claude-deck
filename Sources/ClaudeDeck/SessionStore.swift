@@ -832,7 +832,7 @@ final class SessionStore {
         }
     }
 
-    /// The messages you sent while Claude was working, held until its turn ends.
+    /// The messages you sent while Claude was working that it hasn't read yet.
     func held(_ s: Session) -> [String] {
         deckRuns.run(for: s.sessionId)?.state.held.map(\.text) ?? []
     }
@@ -1039,6 +1039,12 @@ final class SessionStore {
         }
         deckRuns.onCrash = { [weak self] name, detail in
             self?.lastError = "\(name) stopped unexpectedly. \(detail)"
+        }
+        deckRuns.onAlreadyRead = { [weak self] sessionId, text in
+            guard let self else { return }
+            let name = session(sessionId)?.displayTitle ?? "The session"
+            let snippet = text.count > 60 ? text.prefix(60) + "…" : text
+            lastError = "\(name): Claude had already read “\(snippet)” before you took it back, so it's part of this turn."
         }
         deckRuns.onReturned = { [weak self] sessionId, texts in
             guard let self, !texts.isEmpty else { return }

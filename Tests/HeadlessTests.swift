@@ -41,11 +41,11 @@ private let planAsk = ask(canUseTool("ExitPlanMode", input: ["plan": "1. Do it"]
 func headlessTests() {
     test("arguments: stream-json both ways, every prompt to Deck, nothing that loosens permissions") {
         let new = HeadlessCLI.arguments(HeadlessLaunch(sessionId: id1, name: " My\u{7}name ", addDirs: ["/a b"]))!
-        expectEqual(Array(new.prefix(9)), ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                                            "--include-partial-messages", "--permission-prompt-tool", "stdio"])
-        expectEqual(Array(new.dropFirst(9)), ["--session-id", id1, "--name", "Myname", "--add-dir", "/a b"])
-        expectEqual(Array(HeadlessCLI.arguments(HeadlessLaunch(sessionId: id1, resume: true))!.dropFirst(9)), ["--resume", id1])
-        expectEqual(Array(HeadlessCLI.arguments(HeadlessLaunch(sessionId: id2, fork: id1))!.dropFirst(9)),
+        expectEqual(Array(new.prefix(10)), ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                                             "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio"])
+        expectEqual(Array(new.dropFirst(10)), ["--session-id", id1, "--name", "Myname", "--add-dir", "/a b"])
+        expectEqual(Array(HeadlessCLI.arguments(HeadlessLaunch(sessionId: id1, resume: true))!.dropFirst(10)), ["--resume", id1])
+        expectEqual(Array(HeadlessCLI.arguments(HeadlessLaunch(sessionId: id2, fork: id1))!.dropFirst(10)),
                     ["--resume", id1, "--fork-session", "--session-id", id2])
         expect(HeadlessCLI.arguments(HeadlessLaunch(sessionId: "x; rm -rf /")) == nil)
         expect(HeadlessCLI.arguments(HeadlessLaunch(sessionId: id1, fork: "nope")) == nil)
@@ -186,6 +186,16 @@ func headlessTests() {
         let i = decode(HeadlessOut.interrupt(id: "x1"))
         expectEqual(i["request_id"] as? String, "x1")
         expectEqual((i["request"] as? [String: Any])?["subtype"] as? String, "interrupt")
+        expect((i["request"] as? [String: Any])?["cancel_queued"] == nil)
+        expectEqual((decode(HeadlessOut.interrupt(id: "x2", cancelQueued: true))["request"] as? [String: Any])?["cancel_queued"] as? Bool, true)
+        // A message carries the uuid Claude Code echoes back, lower case (it compares exact strings).
+        let mid = UUID()
+        expect(m["uuid"] == nil)
+        expectEqual(decode(HeadlessOut.message("hi", id: mid))["uuid"] as? String, mid.uuidString.lowercased())
+        let w = decode(HeadlessOut.withdraw(mid, requestId: "deck-withdraw-3"))
+        expectEqual(w["request_id"] as? String, "deck-withdraw-3")
+        expectEqual((w["request"] as? [String: Any])?["subtype"] as? String, "cancel_async_message")
+        expectEqual((w["request"] as? [String: Any])?["message_uuid"] as? String, mid.uuidString.lowercased())
         let u = decode(HeadlessOut.unsupported(requestId: "r1"))["response"] as? [String: Any]
         expectEqual(u?["subtype"] as? String, "error")
         expectEqual(u?["request_id"] as? String, "r1")
@@ -255,7 +265,7 @@ func headlessTests() {
         expectEqual(LiveReply.key(String(repeating: "a ", count: 100)).count, 80)
     }
 
-    test("a session's turns: messages, held messages, interrupts") {
+    test("a session's turns: messages, held messages, interrupts (a Claude Code that can't take messages back)") {
         let t0 = Date(timeIntervalSince1970: 0)
         var s = HeadlessState(sessionId: id1)
         expectEqual(s.status, "idle")
@@ -265,17 +275,19 @@ func headlessTests() {
         expectEqual(s.sessionId, id2)
         _ = s.apply(.title("Fix login"))
         expectEqual(s.title, "Fix login")
-        let first = s.send("hello", now: t0)
-        expectEqual(first, [HeadlessOut.message("hello")])
+        let helloId = UUID(), thenId = UUID()
+        let first = s.send("hello", id: helloId, now: t0)
+        expectEqual(first, [HeadlessOut.message("hello", id: helloId)])
         expectEqual(s.status, "busy")
         expectEqual(s.statusSince, t0)
         // While Claude works, Deck holds what you send.
         let heldId = UUID()
         expectEqual(s.send("and this", id: heldId), [])
-        expectEqual(s.send("then this"), [])
+        expectEqual(s.send("then this", id: thenId), [])
         expectEqual(s.held.map(\.text), ["and this", "then this"])
-        expect(s.removeHeld(heldId))
-        expect(!s.removeHeld(heldId))
+        expect(!s.held.contains(where: \.sent))
+        expectEqual(s.removeHeld(heldId), []) // Deck had it: nothing to ask Claude Code
+        expect(s.removeHeld(heldId) == nil)
         _ = s.apply(.textStart)
         _ = s.apply(.textDelta("Hi "))
         _ = s.apply(.textDelta("there"))
@@ -286,7 +298,7 @@ func headlessTests() {
         _ = s.apply(.textDelta("More"))
         // The turn ends: the next held message starts the next one.
         let next = s.apply(.turnEnded(sessionId: id1, error: nil), now: t0)
-        expectEqual(next, [HeadlessOut.message("then this")])
+        expectEqual(next, [HeadlessOut.message("then this", id: thenId)])
         expectEqual(s.sessionId, id1)
         expectEqual(s.status, "busy")
         expect(s.live.current == nil)
@@ -301,6 +313,7 @@ func headlessTests() {
         expectEqual(returned.map(\.text), ["queued"])
         expect(s.held.isEmpty)
         expectEqual((decode(lines[0])["request"] as? [String: Any])?["subtype"] as? String, "interrupt")
+        expect((decode(lines[0])["request"] as? [String: Any])?["cancel_queued"] == nil)
         expect(s.interrupt().lines.count == 1) // a second Esc while it stops
         _ = s.apply(.turnEnded(sessionId: nil, error: "interrupted"))
         expect(s.lastError == nil)
@@ -309,6 +322,136 @@ func headlessTests() {
         expectEqual(s.apply(.unsupported(requestId: "r1")), [HeadlessOut.unsupported(requestId: "r1")])
         s.pruneLive(now: t0.addingTimeInterval(LiveReply.holdFor))
         expect(s.live.finished.isEmpty)
+    }
+
+    test("parse: what says Claude Code takes messages mid-turn, reads them, and answers Stop and take-back") {
+        expectEqual(ev(["type": "system", "subtype": "init", "session_id": id1, "capabilities": ["x_v1", "interrupt_cancel_queued_v1"]]),
+                    .started(sessionId: id1, queuesMidTurn: true))
+        expectEqual(ev(["type": "system", "subtype": "init", "session_id": id1, "capabilities": ["x_v1"]]), .started(sessionId: id1))
+        // The echo of a message Deck sent, as Claude Code reads it; tool results and plain user lines aren't.
+        expectEqual(ev(["type": "user", "isReplay": true, "uuid": "ABC-1", "message": ["role": "user", "content": "hi"]]), .taken(uuid: "abc-1"))
+        expectEqual(ev(["type": "user", "uuid": "abc-1", "message": ["role": "user", "content": [["type": "tool_result"]]]]), .ignored)
+        expectEqual(ev(["type": "user", "isReplay": true]), .ignored)
+        let ok: (String, [String: Any]) -> [String: Any] = { id, body in
+            ["type": "control_response", "response": ["subtype": "success", "request_id": id, "response": body]]
+        }
+        expectEqual(ev(ok("deck-interrupt-4", ["still_queued": [], "cancelled": ["AA-1"]])), .stopped(requestId: "deck-interrupt-4", cancelled: ["aa-1"]))
+        expectEqual(ev(ok("deck-interrupt-5", ["still_queued": ["aa-1"]])), .stopped(requestId: "deck-interrupt-5", cancelled: []))
+        expectEqual(ev(ok("deck-withdraw-6", ["cancelled": true, "message_uuid": "aa-1"])), .withdrawn(requestId: "deck-withdraw-6", cancelled: true))
+        expectEqual(ev(ok("deck-withdraw-7", ["cancelled": false])), .withdrawn(requestId: "deck-withdraw-7", cancelled: false))
+        expectEqual(ev(ok("deck-mode-8", [:])), .ignored)
+        expectEqual(ev(["type": "control_response", "response": ["subtype": "error", "request_id": "deck-withdraw-9", "error": "no"]]), .ignored)
+        expectEqual(ev(["type": "control_response"]), .ignored)
+    }
+
+    test("a message sent mid-turn goes to Claude Code at once and is queued until Claude reads it") {
+        let t0 = Date(timeIntervalSince1970: 0), t1 = t0.addingTimeInterval(5)
+        var s = HeadlessState(sessionId: id1)
+        let a = UUID(), b = UUID(), c = UUID()
+        _ = s.send("start", id: a, now: t0)
+        _ = s.apply(.started(sessionId: id1, queuesMidTurn: true))
+        expect(s.queuesMidTurn)
+        expectEqual(s.send("also this", id: b), [HeadlessOut.message("also this", id: b)])
+        expectEqual(s.held.map(\.text), ["also this"])
+        expect(s.held[0].sent)
+        // Its own first message's echo changes nothing; this one's echo means Claude read it this turn.
+        _ = s.apply(.taken(uuid: HeadlessOut.uuid(a)))
+        expectEqual(s.held.count, 1)
+        _ = s.apply(.taken(uuid: HeadlessOut.uuid(b)))
+        expect(s.held.isEmpty)
+        expectEqual(s.status, "busy")
+        expectEqual(s.statusSince, t0)
+        expectEqual(s.apply(.turnEnded(sessionId: nil, error: nil)), [])
+        expectEqual(s.status, "idle")
+        // Sent after Claude's last step: the turn ends without it, and Claude Code starts the next
+        // one with it, so the session stays busy in between.
+        _ = s.send("next", now: t0)
+        _ = s.send("late", id: c)
+        expectEqual(s.apply(.turnEnded(sessionId: nil, error: nil), now: t1), [])
+        expectEqual(s.status, "busy")
+        expectEqual(s.statusSince, t1)
+        _ = s.apply(.taken(uuid: HeadlessOut.uuid(c)))
+        expect(s.held.isEmpty)
+        _ = s.apply(.turnEnded(sessionId: nil, error: nil))
+        expectEqual(s.status, "idle")
+        // A message Claude Code reads while Deck thinks it's idle starts a turn.
+        _ = s.apply(.taken(uuid: "someone-else"), now: t1)
+        expectEqual(s.status, "busy")
+        expectEqual(s.statusSince, t1)
+    }
+
+    test("what you sent before Deck knew Claude Code takes messages mid-turn goes to it then") {
+        var s = HeadlessState(sessionId: id1)
+        let a = UUID(), b = UUID()
+        _ = s.send("start")
+        _ = s.send("early", id: a)
+        _ = s.send("earlier too", id: b)
+        expectEqual(s.apply(.started(sessionId: id1, queuesMidTurn: true)),
+                    [HeadlessOut.message("early", id: a), HeadlessOut.message("earlier too", id: b)])
+        expect(s.held.allSatisfy(\.sent))
+        // Each turn's init says it again: nothing more to send.
+        expectEqual(s.apply(.started(sessionId: id1, queuesMidTurn: true)), [])
+    }
+
+    test("taking back a message Claude Code holds asks it to cancel it, and says if Claude had read it") {
+        var s = HeadlessState(sessionId: id1)
+        let a = UUID(), b = UUID()
+        _ = s.apply(.started(sessionId: id1, queuesMidTurn: true))
+        _ = s.send("start")
+        _ = s.send("keep?", id: a)
+        _ = s.send("this too?", id: b)
+        let lines = s.removeHeld(a)!
+        expectEqual(lines.count, 1)
+        let request = decode(lines[0])
+        let requestId = request["request_id"] as! String
+        expect(requestId.hasPrefix(HeadlessOut.withdrawPrefix))
+        expectEqual((request["request"] as? [String: Any])?["message_uuid"] as? String, HeadlessOut.uuid(a))
+        expectEqual(s.held.map(\.text), ["this too?"])
+        expect(s.removeHeld(a) == nil)
+        _ = s.apply(.withdrawn(requestId: requestId, cancelled: true))
+        expectEqual(s.takeNotes(), [])
+        // Claude read the other one just before the cancel arrived.
+        let late = decode(s.removeHeld(b)![0])["request_id"] as! String
+        expect(late != requestId)
+        _ = s.apply(.withdrawn(requestId: late, cancelled: false))
+        expectEqual(s.takeNotes(), [.alreadyRead("this too?")])
+        expectEqual(s.takeNotes(), [])
+        _ = s.apply(.withdrawn(requestId: late, cancelled: false)) // answered once only
+        expectEqual(s.takeNotes(), [])
+    }
+
+    test("Stop cancels what Claude Code holds, and gives back what it confirms it cancelled") {
+        var s = HeadlessState(sessionId: id1)
+        let a = UUID(), b = UUID()
+        _ = s.send("start")
+        _ = s.send("held by Deck") // sent before Deck knew
+        _ = s.apply(.started(sessionId: id1, queuesMidTurn: true))
+        _ = s.removeHeld(s.held[0].id)
+        _ = s.send("one", id: a)
+        _ = s.send("two", id: b)
+        let (lines, returned) = s.interrupt()
+        expectEqual(returned, [])
+        expect(s.held.isEmpty)
+        let request = decode(lines[0])
+        let requestId = request["request_id"] as! String
+        expect(requestId.hasPrefix(HeadlessOut.interruptPrefix))
+        expectEqual((request["request"] as? [String: Any])?["cancel_queued"] as? Bool, true)
+        // Claude had already read "one": only "two" comes back.
+        _ = s.apply(.stopped(requestId: requestId, cancelled: [HeadlessOut.uuid(b)]))
+        expectEqual(s.takeNotes(), [.returned(["two"])])
+        _ = s.apply(.turnEnded(sessionId: nil, error: "interrupted"))
+        expectEqual(s.status, "idle")
+        expect(s.lastError == nil)
+        // A Stop with nothing queued, or one Claude Code cancelled nothing for: nothing comes back.
+        _ = s.send("again")
+        let (more, _) = s.interrupt()
+        _ = s.apply(.stopped(requestId: decode(more[0])["request_id"] as! String, cancelled: []))
+        expectEqual(s.takeNotes(), [])
+        // Messages Deck held, in a Claude Code that can't take them back, come back at once.
+        var old = HeadlessState(sessionId: id1)
+        _ = old.send("start")
+        _ = old.send("mine")
+        expectEqual(old.interrupt().returned.map(\.text), ["mine"])
     }
 
     test("prompts: waiting, withdrawn, and answered only as you chose") {

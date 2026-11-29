@@ -132,7 +132,7 @@ struct Composer: View {
                                               files: staged.filter { !$0.isImage })
         // Show the message immediately; the terminal round trip happens in the background.
         let thumbs = images.compactMap { (try? Data(contentsOf: $0.url)).flatMap { TranscriptParser.thumbnail($0) } }
-        // Deck holds what you send to a session it runs while Claude works: it shows as queued.
+        // What you send a session Deck runs while Claude works shows as queued until Claude reads it.
         let held = session.isDeckRun && session.status == .busy
         let outgoingId: UUID? = held ? nil : model.addOutgoing(text: message, images: thumbs, whileBusy: session.status == .busy)
         draft = ""
