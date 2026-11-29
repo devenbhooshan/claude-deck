@@ -575,7 +575,7 @@ final class SessionStore {
         }
         // The screenshot copy can draw its own window to a file, where screencapture isn't allowed.
         if Bundle.main.bundleIdentifier?.hasSuffix(".demo") == true, let i = args.firstIndex(of: "--snapshot"), args.indices.contains(i + 1) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 9) { Self.snapshot(to: args[i + 1]) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { Self.snapshot(to: args[i + 1]) }
         }
     }
 

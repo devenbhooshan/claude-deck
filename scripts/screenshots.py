@@ -260,6 +260,16 @@ def office_team(lead):
         user("translate the checkout flow into German and French", 900),
         say("Done: **42 strings** in each language, and the checkout tests pass in both.", 300),
     ])
+    # Waiting on a background task it started (status "shell"): leaning back while it runs.
+    session("orbit-e2e", "orbit-mobile", "Run the e2e suite", [
+        user("run the whole e2e suite and tell me what fails", 700),
+        say("Started the suite in the background; it takes about 20 minutes.", 650),
+    ], status="shell")
+    # A background job (`claude --bg`) at work in the back office.
+    session("nightly", "orbit-api", "Backfill order totals", [
+        user("backfill the order totals for last month", 1200),
+        *tool("Bash", {"command": "npm run backfill -- --month 2026-10", "description": "Backfill order totals"}, None, 1100),
+    ], status="busy", job="q4w8e2")
     path = os.path.join(claude, "projects", "".join(c if c.isalnum() else "-" for c in os.path.join(home, "code", "orbit")), f"{lead}.jsonl")
     write(path, [say("""Two more would help:
 
@@ -333,27 +343,32 @@ def office(helper):
     """The office view, light and dark, and with a chat open beside it."""
     global demo_agents
     for name, extra in [("office.png", []), ("office-dark.png", ["-theme", "midnight"]), ("office-chat.png", None)]:
-        new_home()
-        _, reply, lead = setup(True)
-        team = office_team(lead)
-        chat = ["--chat", next(a["sessionId"] for a in agents if a.get("name") == "orbit-web")] if extra is None else []
-        demo_agents = json.dumps(agents)
         out = os.path.join(OUT, name)
-        if os.path.exists(out):
-            os.remove(out)
-        # Deck draws its own window (--snapshot): no screen recording permission needed.
-        app = launch("--open", "deck:office", "-coordinatorId", lead, *team, *chat, *(extra or []), "--snapshot", out)
-        try:
-            time.sleep(5)
-            finish(reply)
-            for _ in range(20):
-                if os.path.exists(out):
-                    break
-                time.sleep(0.5)
-            else:
-                raise SystemExit(f"Deck never wrote {name}")
-        finally:
-            clean_up(app)
+        # Now and then the window hasn't drawn yet and the shot is blank: take it again.
+        for attempt in range(3):
+            new_home()
+            _, reply, lead = setup(True)
+            team = office_team(lead)
+            chat = ["--chat", next(a["sessionId"] for a in agents if a.get("name") == "orbit-web")] if extra is None else []
+            demo_agents = json.dumps(agents)
+            if os.path.exists(out):
+                os.remove(out)
+            # Deck draws its own window (--snapshot): no screen recording permission needed.
+            app = launch("--open", "deck:office", "-coordinatorId", lead, *team, *chat, *(extra or []), "--snapshot", out)
+            try:
+                time.sleep(5)
+                finish(reply)
+                for _ in range(40):
+                    if os.path.exists(out):
+                        break
+                    time.sleep(0.5)
+                else:
+                    raise SystemExit(f"Deck never wrote {name}")
+            finally:
+                clean_up(app)
+            if os.path.getsize(out) > 150_000:
+                break
+            print(f"{name} came out blank, taking it again")
 
 
 def main():
