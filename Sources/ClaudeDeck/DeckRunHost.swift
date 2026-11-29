@@ -27,6 +27,8 @@ final class DeckRunSession {
     /// `/clear` started a new conversation, with a new id, in the same process.
     @ObservationIgnored var onIdChange: ((_ old: String, _ new: String) -> Void)?
     @ObservationIgnored var onExit: ((DeckRunSession) -> Void)?
+    /// Stop cancelled messages you'd queued: back to the message box.
+    @ObservationIgnored var onReturned: ((_ texts: [String]) -> Void)?
 
     @ObservationIgnored private let process = Process()
     @ObservationIgnored private let input = Pipe()
@@ -74,18 +76,16 @@ final class DeckRunSession {
 
     // MARK: What you do
 
-    /// Sends your message, or holds it until Claude finishes the current turn.
+    /// Sends your message: Claude Code reads it at its next step if Claude is working.
     func send(_ text: String, images: [ImagePayload] = []) {
         write(state.send(text, images: images))
         onChange?()
     }
 
-    /// Stops Claude's current turn. Returns the messages you'd queued, for the message box.
-    func interrupt() -> [HeldMessage] {
-        let (lines, returned) = state.interrupt()
-        write(lines)
+    /// Stops Claude's current turn. The messages you'd queued go back to the message box (`onReturned`).
+    func interrupt() {
+        write(state.interrupt())
         onChange?()
-        return returned
     }
 
     /// Answers the open prompt with what you chose. False if there's no such prompt any more
@@ -104,18 +104,11 @@ final class DeckRunSession {
         onChange?()
     }
 
-    @discardableResult
-    func removeHeld(_ id: UUID) -> Bool {
-        let removed = state.removeHeld(id)
-        if removed { onChange?() }
-        return removed
-    }
-
     /// Ends the session: stops any turn, then closes Claude Code's input so it exits on its own;
     /// if it hasn't after a few seconds, it's terminated. Returns once it has exited.
     func end() async {
         guard running else { return }
-        if state.busy { _ = interrupt() }
+        if state.busy { interrupt() }
         try? input.fileHandleForWriting.close()
         let process = self.process
         Task.detached {
@@ -139,7 +132,7 @@ final class DeckRunSession {
     }
 
     private func handle(_ event: HeadlessEvent) {
-        let before = (state.sessionId, state.status, state.asks.map(\.requestId), state.held.count)
+        let before = (state.sessionId, state.status, state.asks.map(\.requestId), state.queued.count)
         let beforeInfo = (state.title, state.lastError, state.mode)
         write(state.apply(event))
         switch event {
@@ -149,8 +142,10 @@ final class DeckRunSession {
             liveRevision += 1
         }
         if case .text = event { keepPruning() }
+        let returned = state.takeReturned()
+        if !returned.isEmpty { onReturned?(returned) }
         if state.sessionId != before.0 { onIdChange?(before.0, state.sessionId) }
-        let after = (state.sessionId, state.status, state.asks.map(\.requestId), state.held.count)
+        let after = (state.sessionId, state.status, state.asks.map(\.requestId), state.queued.count)
         let afterInfo = (state.title, state.lastError, state.mode)
         if after != before || afterInfo != beforeInfo { onChange?() }
     }
@@ -263,6 +258,10 @@ final class DeckRunHost {
             onChange?()
         }
         run.onExit = { [weak self] run in self?.exited(run) }
+        run.onReturned = { [weak self, weak run] texts in
+            guard let self, let run else { return }
+            onReturned?(run.sessionId, texts)
+        }
         try run.launch(executable: claude, arguments: args, path: Self.path)
         runs[launch.sessionId] = run
         DeckRuns.record(DeckRun(sessionId: launch.sessionId, cwd: folder, name: run.name, startedAt: run.startedAt))
@@ -372,15 +371,7 @@ enum DeckRunDriver {
     static func interrupt(_ s: Session) throws {
         let run = try run(s)
         guard run.state.busy else { throw Ghostty.Failure.notWorking }
-        let returned = run.interrupt()
-        DeckRunHost.shared.onReturned?(s.sessionId, returned.map(\.text))
-    }
-
-    static func removeQueued(_ text: String, in s: Session) throws {
-        let run = try run(s)
-        guard let held = run.state.held.first(where: { $0.text == text }), run.removeHeld(held.id) else {
-            throw Ghostty.Failure.queueTaken
-        }
+        run.interrupt()
     }
 
     /// Ends and resumes it, so new skills, MCP servers and settings load. Only between turns.

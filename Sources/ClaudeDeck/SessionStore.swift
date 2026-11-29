@@ -921,9 +921,9 @@ final class SessionStore {
         }
     }
 
-    /// The messages you sent while Claude was working, held until its turn ends.
+    /// The messages you sent while Claude was working that it hasn't read yet.
     func held(_ s: Session) -> [String] {
-        deckRuns.run(for: s.sessionId)?.state.held.map(\.text) ?? []
+        deckRuns.run(for: s.sessionId)?.state.queued.map(\.text) ?? []
     }
 
     /// Ends a session Deck runs and resumes it in a Ghostty window. Only between turns.
