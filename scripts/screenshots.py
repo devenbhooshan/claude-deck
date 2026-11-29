@@ -4,7 +4,8 @@
 Runs a copy of the built app with its own bundle id and a temporary home folder, so it can't see
 or change your real sessions, routines or preferences. It comes to the front for a few seconds per shot.
 
-    ./build.sh && python3 scripts/screenshots.py
+    ./build.sh && python3 scripts/screenshots.py           # every shot
+    ./build.sh && python3 scripts/screenshots.py office    # only the office view's
 """
 import json, os, shutil, subprocess, sys, tempfile, time, uuid
 
@@ -247,6 +248,28 @@ Add search to the orders page.
     return main, reply, lead
 
 
+def office_team(lead):
+    """For the office shots: two sessions the coordinator started (they sit at its table) and two more
+    it has asked you to start (ghost chairs). Returns the launch arguments that link them."""
+    perf, _ = session("orbit-perf", "orbit-api", "Profile the orders endpoint", [
+        user("the orders endpoint is slow under load, find out why", 400),
+        say("Profiling it with a 200-request burst.", 390),
+        *tool("Bash", {"command": "npm run bench -- orders", "description": "Benchmark the orders endpoint"}, None, 380),
+    ], status="busy")
+    i18n, _ = session("orbit-i18n", "orbit-web", "Translate the checkout flow", [
+        user("translate the checkout flow into German and French", 900),
+        say("Done: **42 strings** in each language, and the checkout tests pass in both.", 300),
+    ])
+    path = os.path.join(claude, "projects", "".join(c if c.isalnum() else "-" for c in os.path.join(home, "code", "orbit")), f"{lead}.jsonl")
+    write(path, [say("""Two more would help:
+
+```new-session orbit-a11y ~/code/orbit-web
+Audit the checkout for screen readers.
+```""", 100)], "a")
+    return ["-officeSpawnedBy", "{ %s = %s; %s = %s; }" % (perf, lead, i18n, lead),
+            "-sessionIcons", '{ %s = "\U0001F9ED"; %s = "\U0001F30D"; }' % (lead, i18n)]
+
+
 def finish(reply):
     """Things that happen once Deck is watching: a new reply and a routine run finishing."""
     write(reply, [say("It's a null `userPrefs` on first launch. The fix is one line; want it?", 1)], "a")
@@ -306,6 +329,33 @@ def shot(helper, start, take, prompt=False):
         clean_up(app)
 
 
+def office(helper):
+    """The office view, light and dark, and with a chat open beside it."""
+    global demo_agents
+    for name, extra in [("office.png", []), ("office-dark.png", ["-theme", "midnight"]), ("office-chat.png", None)]:
+        new_home()
+        _, reply, lead = setup(True)
+        team = office_team(lead)
+        chat = ["--chat", next(a["sessionId"] for a in agents if a.get("name") == "orbit-web")] if extra is None else []
+        demo_agents = json.dumps(agents)
+        out = os.path.join(OUT, name)
+        if os.path.exists(out):
+            os.remove(out)
+        # Deck draws its own window (--snapshot): no screen recording permission needed.
+        app = launch("--open", "deck:office", "-coordinatorId", lead, *team, *chat, *(extra or []), "--snapshot", out)
+        try:
+            time.sleep(5)
+            finish(reply)
+            for _ in range(20):
+                if os.path.exists(out):
+                    break
+                time.sleep(0.5)
+            else:
+                raise SystemExit(f"Deck never wrote {name}")
+        finally:
+            clean_up(app)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     build = tempfile.mkdtemp(prefix="deck-demo-tools-")
@@ -325,6 +375,9 @@ def main():
                 capture(id, panels[width])
 
     try:
+        if sys.argv[1:] == ["office"]:
+            office(helper)
+            return
         shot(helper, lambda id, _: ["--open", id], lambda app: capture(biggest(helper, app), "session.png"))
         shot(helper, lambda id, _: ["--open", id], panels_shot, prompt=True)
         # The coordinator's window: its task board and the cards it drafted for other sessions.

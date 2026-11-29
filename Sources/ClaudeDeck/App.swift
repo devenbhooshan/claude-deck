@@ -133,6 +133,8 @@ struct SessionCommands: Commands {
                 .keyboardShortcut("k", modifiers: .command)
             Button("Next Session Needing You") { store.selectNextWaiting() }
                 .keyboardShortcut("j", modifiers: .command)
+            Button("Office") { store.selectedId = SessionStore.officeId; store.bringToFront() }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
             Button("Needs You") { store.selectedId = SessionStore.inboxId; store.bringToFront() }
                 .keyboardShortcut("i", modifiers: [.command, .shift])
             Button("Messages Between Sessions") { store.selectedId = SessionStore.commsId; store.bringToFront() }

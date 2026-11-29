@@ -95,6 +95,65 @@ final class SessionStore {
     static let inboxId = "deck:inbox"
     static let commsId = "deck:comms"
 
+    // MARK: The office
+
+    /// The office view's sidebar id (⇧⌘O).
+    static let officeId = "deck:office"
+    /// The session open in the chat panel beside the office.
+    var officeChatId: String? {
+        didSet { markSeen() }
+    }
+    /// The office shows when it's picked, and when nothing is.
+    var showsOffice: Bool { selectedId == nil || selectedId == Self.officeId }
+    /// The session you're reading: the one selected, or the office's chat panel's.
+    var openId: String? { showsOffice ? officeChatId : selectedId }
+    /// Session → the session whose new-session card started it: they sit together in its meeting room.
+    private(set) var spawnedBy = UserDefaults.standard.dictionary(forKey: "officeSpawnedBy") as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(spawnedBy, forKey: "officeSpawnedBy") }
+    }
+    /// Sessions you started a team with, from the office's empty meeting room.
+    private(set) var officeLeads = UserDefaults.standard.stringArray(forKey: "officeLeads") ?? [] {
+        didSet { UserDefaults.standard.set(officeLeads, forKey: "officeLeads") }
+    }
+    /// The desk each solo session sat at, so it keeps its place.
+    private(set) var officeDesks = UserDefaults.standard.dictionary(forKey: "officeDesks") as? [String: Int] ?? [:] {
+        didSet { UserDefaults.standard.set(officeDesks, forKey: "officeDesks") }
+    }
+    /// Where the next session you start goes, when you started it from an empty desk or room.
+    var officeClaim: OfficeClaim?
+    enum OfficeClaim: Equatable { case desk(Int), room }
+
+    /// Who sits where in the office now.
+    var officePlan: OfficePlan {
+        OfficePlan(.init(live: live, coordinator: coordinatorId, leads: officeLeads, spawnedBy: spawnedBy,
+                         deskOf: officeDesks, ghosts: Office.ghosts(live: live, done: sentHandoffs.union(dismissed))))
+    }
+
+    /// Keeps each solo session's desk for next time (only what's changed, and only running sessions'
+    /// links, so the saved lists don't grow forever).
+    func keepOfficeSeats(_ plan: OfficePlan) {
+        var keep = plan.deskOf
+        // A session started from an empty desk keeps its claim until Claude Code registers it.
+        if let id = claimedDesk, keep[id] == nil, let d = officeDesks[id] { keep[id] = d } else { claimedDesk = nil }
+        if keep != officeDesks { officeDesks = keep }
+    }
+    private var claimedDesk: String?
+
+    /// A session just started: into the office's chat panel when that's where you are, else opened.
+    private func showStarted(_ id: String) {
+        if showsOffice { officeChatId = id } else { selectedId = id }
+    }
+
+    /// A session started from an empty desk or room takes it.
+    private func claimSeat(for id: String) {
+        switch officeClaim {
+        case .desk(let i): officeDesks[id] = i; claimedDesk = id
+        case .room: officeLeads = officeLeads.filter { lead in lead != id && live.contains { $0.sessionId == lead } } + [id]
+        case nil: break
+        }
+        officeClaim = nil
+    }
+
     /// The session that coordinates the others (your chief of staff): marked in the sidebar,
     /// ⌘0 opens it, and its handoffs come first in Needs You.
     var coordinatorId: String? = UserDefaults.standard.string(forKey: "coordinatorId") {
@@ -249,7 +308,12 @@ final class SessionStore {
             return
         }
         let from = source(of: h)
-        startSession(in: folder, SessionLaunch(name: name, prompt: prompt))
+        let id = startSession(in: folder, SessionLaunch(name: name, prompt: prompt))
+        // It joins its lead's meeting room in the office.
+        if let from {
+            spawnedBy = spawnedBy.filter { child, _ in live.contains { $0.sessionId == child } }
+            spawnedBy[id] = from.sessionId
+        }
         sentHandoffs.insert(h.key)
         confirm(Handoff(target: name, text: prompt, newSession: true), from: from)
         updateBadge()
@@ -498,15 +562,37 @@ final class SessionStore {
         bringToFront()
     }
 
-    /// `--open <id>` and `--policies` start Deck on that screen (for scripts/screenshots.py).
+    /// `--open <id>` and `--policies` start Deck on that screen, and `--chat <id>` opens a session in the
+    /// office's chat panel (for scripts/screenshots.py).
     func openFromArguments() {
         let args = CommandLine.arguments
         guard args.contains("--open") || args.contains("--policies") else { return }
         NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in
             if let i = args.firstIndex(of: "--open"), args.indices.contains(i + 1) { selectedId = args[i + 1] }
+            if let i = args.firstIndex(of: "--chat"), args.indices.contains(i + 1) { officeChatId = args[i + 1] }
             showPolicies = args.contains("--policies")
         }
+        // The screenshot copy can draw its own window to a file, where screencapture isn't allowed.
+        if Bundle.main.bundleIdentifier?.hasSuffix(".demo") == true, let i = args.firstIndex(of: "--snapshot"), args.indices.contains(i + 1) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 9) { Self.snapshot(to: args[i + 1]) }
+        }
+    }
+
+    /// Draws the main window's content into a PNG (scripts/screenshots.py's `--snapshot`).
+    private static func snapshot(to path: String) {
+        guard let window = NSApp.windows.filter(\.isVisible).max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }),
+              let view = window.contentView else { return }
+        // The window as it is on screen (an app may always capture its own windows); else drawn again,
+        // which leaves out the sidebar's and toolbar's vibrancy.
+        let rep: NSBitmapImageRep
+        if let image = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(window.windowNumber), [.boundsIgnoreFraming, .bestResolution]) {
+            rep = NSBitmapImageRep(cgImage: image)
+        } else if let drawn = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            view.cacheDisplay(in: view.bounds, to: drawn)
+            rep = drawn
+        } else { return }
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     }
 
     /// Opens a routine in the main window, at its newest run.
@@ -518,7 +604,7 @@ final class SessionStore {
 
     /// The open session counts as read while Deck is in front.
     func markSeen() {
-        guard NSApp?.isActive == true, let s = session(selectedId), s.isLive, unread(s) > 0 || seenAt[s.sessionId] == nil else { return }
+        guard NSApp?.isActive == true, let s = session(openId), s.isLive, unread(s) > 0 || seenAt[s.sessionId] == nil else { return }
         seenAt[s.sessionId] = Date()
         // Keep the newest few hundred.
         if seenAt.count > 400 { seenAt = Dictionary(uniqueKeysWithValues: seenAt.sorted { $0.value > $1.value }.prefix(300).map { ($0.key, $0.value) }) }
@@ -587,10 +673,12 @@ final class SessionStore {
 
     /// Starts Claude in a folder, new or as a fork of `source`: in Deck (`inDeck`, else your New
     /// Session default) or in a Ghostty window. Remote Control needs a terminal, so it's always Ghostty.
+    @discardableResult
     func startSession(in folder: String, _ options: SessionLaunch, forking source: Session? = nil, inDeck: Bool? = nil,
-                      mode: PermissionMode? = nil) {
+                      mode: PermissionMode? = nil) -> String {
         var launch = options
         launch.sessionId = UUID().uuidString.lowercased()
+        claimSeat(for: launch.sessionId!)
         launch.fork = source?.sessionId
         if let url = source?.transcriptURL { forkedFrom[launch.sessionId!] = url }
         if (inDeck ?? newSessionInDeck) && !launch.remoteControl {
@@ -598,14 +686,14 @@ final class SessionStore {
                                           addDirs: [AttachmentStore.dir.path], mode: mode ?? newSessionMode)
             do {
                 try deckRuns.start(in: folder, headless, firstMessage: launch.prompt)
-                selectedId = launch.sessionId
+                showStarted(launch.sessionId!)
                 HUD.show(source.map { "Forked \($0.displayTitle)" } ?? "Started Claude in Deck", detail: Theme.shortPath(folder),
                          symbol: source != nil ? "arrow.triangle.branch" : "plus.circle.fill", tint: Theme.accent)
                 refresh()
             } catch {
                 lastError = error.localizedDescription
             }
-            return
+            return launch.sessionId!
         }
         let start = StartingSession(sessionId: launch.sessionId!, folder: folder, name: launch.name, at: Date())
         starting = start
@@ -630,6 +718,7 @@ final class SessionStore {
                 lastError = error.localizedDescription
             }
         }
+        return launch.sessionId!
     }
 
     /// Stops the session's current step.
@@ -1228,7 +1317,7 @@ final class SessionStore {
         if let start = starting, let terminal = start.terminal {
             if let s = newLive.first(where: { $0.sessionId == start.sessionId }) {
                 Ghostty.adopt(terminal, for: s.sessionId)
-                selectedId = s.id
+                showStarted(s.id)
                 starting = nil
                 // It's running: back to Deck, unless you've since moved on to another app.
                 if NSWorkspace.shared.frontmostApplication?.bundleIdentifier == Ghostty.bundleId { bringToFront() }

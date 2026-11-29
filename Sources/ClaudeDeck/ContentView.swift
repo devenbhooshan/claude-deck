@@ -12,7 +12,9 @@ struct ContentView: View {
         NavigationSplitView {
             sidebar
         } detail: {
-            if let s = store.session(store.selectedId) {
+            if store.showsOffice {
+                OfficeView { rowMenu($0) }
+            } else if let s = store.session(store.selectedId) {
                 SessionDetailView(session: s).id(s.id)
             } else if store.selectedId == SessionStore.inboxId {
                 InboxView()
@@ -21,7 +23,8 @@ struct ContentView: View {
             } else if let id = store.selectedId, id.hasPrefix("routine:"), store.routines.routine(String(id.dropFirst(8))) != nil {
                 RoutineDetailView(routineId: String(id.dropFirst(8))).id(id)
             } else {
-                EmptyDetail(running: store.live.count, waiting: waiting.count)
+                // Something no longer there (a session that's gone): the office.
+                OfficeView { rowMenu($0) }
             }
         }
         .tint(Theme.accent)
@@ -48,6 +51,9 @@ struct ContentView: View {
         return VStack(spacing: 0) {
             List {
                 Section {
+                    CoordinationRow(title: "Office", systemImage: "building.2", count: nil, tint: nil,
+                                    help: "Every running session at its desk: who's working, idle or needs you (⇧⌘O)")
+                        .modifier(SelectableRow(id: SessionStore.officeId))
                     CoordinationRow(title: "Needs You", systemImage: "tray.full", count: store.inbox.filter(\.needsAction).count, tint: Theme.waiting,
                                     help: "Prompts, questions, errors and messages drafted for other sessions, answered in one place, plus finished replies you haven't read (⇧⌘I)")
                         .modifier(SelectableRow(id: SessionStore.inboxId))
@@ -638,52 +644,6 @@ struct SessionRow<Accessory: View>: View {
         guard let work = activity.current(for: session.sessionId) else { return session.projectName }
         let refs = [work.ticket, work.pr?.ref].compactMap { $0 }
         return (refs + [session.projectName]).joined(separator: " · ")
-    }
-}
-
-private struct EmptyDetail: View {
-    let running: Int
-    let waiting: Int
-
-    static let shortcuts: [(String, String)] = [
-        ("⌘K", "Jump to a session"),
-        ("⇧⌘Space", "Open Deck's switcher from any app"),
-        ("⌥⌘↩", "Allow the next prompt (works in any app)"),
-        ("⌥⌘⌫", "Deny the next prompt (works in any app)"),
-        ("⌘J", "Next session that needs you"),
-        ("⌘1 – ⌘9", "Go to session 1–9"),
-        ("⌥⌘↑ / ↓", "Previous / next session"),
-        ("⌘R", "Rename session"),
-        ("⇧⌘T", "Open session's terminal"),
-    ]
-
-    var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "sparkles.rectangle.stack")
-                .font(.system(size: 44, weight: .light))
-                .foregroundStyle(Theme.accent)
-            Text("Claude Deck").font(.title2.weight(.semibold))
-            Text(waiting > 0
-                 ? "\(waiting) of \(running) sessions need you. Pick one from the sidebar."
-                 : "\(running) sessions running. Pick one from the sidebar.")
-                .foregroundStyle(.secondary)
-            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
-                ForEach(Self.shortcuts, id: \.0) { keys, action in
-                    GridRow {
-                        Text(keys)
-                            .font(.system(.callout, design: .rounded).weight(.medium))
-                            .padding(.horizontal, 7).padding(.vertical, 2)
-                            .background(RoundedRectangle(cornerRadius: Theme.Radius.small).fill(Color.primary.opacity(0.07)))
-                            .gridColumnAlignment(.trailing)
-                        Text(action).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .font(.callout)
-            .padding(.top, 10)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle("Claude Deck")
     }
 }
 
