@@ -12,6 +12,8 @@ final class DeckRunSession {
     let cwd: String
     let name: String?
     let startedAt: Date
+    /// Proves a terminal tool call comes from this session's own `deck-terminal` (a new one each run).
+    var terminalToken = UUID().uuidString
     private(set) var state: HeadlessState
     private(set) var pid: Int32?
     private(set) var running = false
@@ -227,6 +229,7 @@ final class DeckRunHost {
     private init() { signal(SIGPIPE, SIG_IGN) }
 
     func run(for sessionId: String) -> DeckRunSession? { runs[sessionId] }
+    func run(forTerminalToken token: String) -> DeckRunSession? { runs.values.first { $0.terminalToken == token } }
     func owns(_ s: Session) -> Bool { s.isDeckRun && runs[s.sessionId] != nil }
 
     var snapshots: [DeckRunSnapshot] {
@@ -244,11 +247,19 @@ final class DeckRunHost {
         guard let claude = ClaudeCLI.locate() else {
             throw Failure(message: "Couldn't find the claude command. Install Claude Code, then try again.")
         }
+        // Its terminal tools: Deck's own card asks you before any command Claude sends runs.
+        let token = UUID().uuidString
+        var launch = launch
+        if let binary = TerminalHub.binary {
+            launch.mcpConfig = TerminalMCP.config(binary: binary, socket: TerminalHub.socketPath, token: token)
+            launch.allowedTools = TerminalMCP.allowedTools
+        }
         guard let args = HeadlessCLI.arguments(launch) else { throw Failure(message: "That isn't a valid session id.") }
         let started = DeckRuns.all().first { $0.sessionId == launch.sessionId }?.startedAt ?? Date()
         let name = launch.name.trimmingCharacters(in: .whitespaces)
         let run = DeckRunSession(sessionId: launch.sessionId, cwd: folder, name: name.isEmpty ? nil : name,
                                  startedAt: launch.resume ? started : Date())
+        run.terminalToken = token
         run.onChange = { [weak self] in self?.onChange?() }
         run.onIdChange = { [weak self, weak run] old, new in
             guard let self, let run else { return }
@@ -294,6 +305,7 @@ final class DeckRunHost {
 
     private func exited(_ run: DeckRunSession) {
         runs[run.sessionId] = nil
+        TerminalHub.shared.close(run.sessionId)
         let byYou = ending.remove(run.sessionId) != nil
         if !byYou {
             let detail = run.stderrTail.trimmingCharacters(in: .whitespacesAndNewlines)

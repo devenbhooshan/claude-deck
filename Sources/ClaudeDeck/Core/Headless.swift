@@ -60,6 +60,10 @@ struct HeadlessLaunch: Equatable {
     var addDirs: [String] = []
     /// Who approves what; Claude Code's own default when nil.
     var mode: PermissionMode? = nil
+    /// Deck's terminal tools (`TerminalMCP.config`), when the session gets them.
+    var mcpConfig: String? = nil
+    /// Tools Claude Code runs without asking: only Deck's terminal tools, whose own card asks.
+    var allowedTools: [String] = []
 }
 
 enum HeadlessCLI {
@@ -81,6 +85,8 @@ enum HeadlessCLI {
         if !name.isEmpty { args += ["--name", name] }
         for dir in launch.addDirs { args += ["--add-dir", dir] }
         if let mode = launch.mode { args += ["--permission-mode", mode.rawValue] }
+        if let config = launch.mcpConfig { args += ["--mcp-config", config] }
+        if !launch.allowedTools.isEmpty { args += ["--allowedTools", launch.allowedTools.joined(separator: ",")] }
         return args
     }
 }

@@ -230,7 +230,12 @@ struct SessionDetailView: View {
                 .padding(.trailing, boardInset)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { conversationWidth = $0 }
                 .overlay(alignment: .bottom) {
-                    if session.status == .waiting && !store.isAnswered(session), let ask = deckRunAsk, ask.kind != .tool {
+                    if let ask = TerminalHub.shared.asks.first(where: { $0.sessionId == session.sessionId }) {
+                        TerminalAskCard(ask: ask)
+                            .id(ask.id)
+                            .padding(.horizontal, 20).padding(.bottom, 12)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else if session.status == .waiting && !store.isAnswered(session), let ask = deckRunAsk, ask.kind != .tool {
                         DeckRunPromptCard(session: session, ask: ask)
                             .id(ask.requestId)
                             .padding(.horizontal, 20).padding(.bottom, 12)
@@ -250,6 +255,10 @@ struct SessionDetailView: View {
                             .padding(.top, 12).padding(.trailing, 20)
                     }
                 }
+            if session.isDeckRun, session.isLive, TerminalHub.shared.open.contains(session.sessionId),
+               let terminal = TerminalHub.shared.terminals[session.sessionId] {
+                TerminalDrawer(session: session, terminal: terminal)
+            }
             if session.isBackground && !session.canDrive {
                 BackgroundBar(session: session)
             } else if session.isLive {
@@ -307,6 +316,11 @@ struct SessionDetailView: View {
             }
             if drivable && session.isDeckRun {
                 ModeMenu(session: session)
+                Button { store.toggleTerminal(session) } label: {
+                    Label("Terminal", systemImage: "apple.terminal")
+                }
+                .keyboardShortcut("`", modifiers: .control)
+                .help("Your shell in this session's folder (⌃`). Start a message with ! to run it there.")
             }
             // Resuming a background session would start a copy of it.
             if !session.isLive && !session.isBackground {

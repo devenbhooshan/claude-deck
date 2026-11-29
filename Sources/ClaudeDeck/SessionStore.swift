@@ -1119,7 +1119,43 @@ final class SessionStore {
     }
 
     /// Hooks up the sessions Deck runs, and offers back any that were running when Deck last quit.
+    /// The session's terminal: opens (starting your shell) or hides the drawer.
+    func toggleTerminal(_ s: Session) {
+        let hub = TerminalHub.shared
+        if hub.open.contains(s.sessionId) {
+            hub.open.remove(s.sessionId)
+        } else {
+            _ = hub.terminal(for: s)
+            hub.open.insert(s.sessionId)
+        }
+    }
+
+    /// `!command` in the message box: runs it in the session's terminal (not sent to Claude).
+    func runInTerminal(_ command: String, for s: Session) {
+        let t = TerminalHub.shared.terminal(for: s)
+        TerminalHub.shared.open.insert(s.sessionId)
+        Task {
+            let readyBy = Date().addingTimeInterval(10)
+            while !t.ready && Date() < readyBy { try? await Task.sleep(for: .milliseconds(100)) }
+            t.runForYou(command)
+        }
+    }
+
+    /// A finished command and what it printed, sent to Claude as your message.
+    func sendTerminalOutput(_ b: TerminalBlock, to s: Session) {
+        let output = b.output.count > TerminalReport.limit ? "… (earlier output cut)\n" + String(b.output.suffix(TerminalReport.limit)) : b.output
+        let text = "\(b.by == .claude ? "You ran this in my terminal" : "I ran this in my terminal"):\n$ \(b.command)\n```\n\(output)\n```\n(exit code \(b.exitCode ?? 0))"
+        Task {
+            do { try await send(text, to: s) } catch { lastError = error.localizedDescription }
+        }
+    }
+
     private func startDeckRuns() {
+        TerminalHub.shared.listen()
+        TerminalHub.shared.onYourTurn = { [weak self] sessionId, command in
+            HUD.show("Your turn in the terminal", detail: "\(command) is waiting for you", symbol: "hand.point.down.fill", tint: Theme.waiting)
+            if self?.selectedId != sessionId { NSSound(named: "Ping")?.play() }
+        }
         deckRuns.onChange = { [weak self] in self?.scheduleRefresh() }
         deckRuns.onExited = { [weak self] in
             // Straight into Recent, rather than at the next scan.
