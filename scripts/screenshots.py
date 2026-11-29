@@ -280,6 +280,84 @@ Audit the checkout for screen readers.
             "-sessionIcons", '{ %s = "\U0001F9ED"; %s = "\U0001F30D"; }' % (lead, i18n)]
 
 
+def peer(name, pid, body, ago):
+    """Another session's message, as Claude Code records it (SendMessage between sessions)."""
+    return {"type": "user", "isMeta": True, "uuid": str(uuid.uuid4()), "timestamp": iso(ago),
+            "origin": {"kind": "peer", "name": name, "verifiedPeerPid": pid, "body": body},
+            "message": {"role": "user", "content": body}}
+
+
+def live_setup():
+    """An office laid out like a real one: a coordinator that has messaged three sessions today
+    (they sit in its room) and one it hasn't (at a desk)."""
+    for d in ("sessions", "projects"):
+        os.makedirs(os.path.join(claude, d))
+    os.makedirs(os.path.join(routines, "runs"))
+    cos, _ = session("chief-of-staff", "ops", "Chief of staff", [
+        user("keep everyone moving today", 4000), say("On it. I've sent each session its next step.", 3900)])
+    cos_pid = sleepers[-1].pid
+    lab, _ = session("agents-lab", "agents-lab", "Agents lab", [
+        user("try the new eval harness", 5000), say("The harness runs; 41 of 44 cases pass.", 4800)])
+    sg, _ = session("supergrow", "supergrow", "Supergrow", [
+        peer("chief-of-staff", cos_pid, "Ship the reviews digest today, then tell me", 1800),
+        say("Building the digest now.", 1700),
+        *tool("Bash", {"command": "npm run digest", "description": "Build the digest"}, None, 1600)], status="busy")
+    sg_pid = sleepers[-1].pid
+    wd, wd_path = session("warmdogo", "warmdogo", "WarmDogo", [
+        peer("chief-of-staff", cos_pid, "Check the lead scoring numbers against last week", 3600),
+        say("Comparing the two weeks.", 3500),
+        *tool("Bash", {"command": "npm run score -- --compare", "description": "Compare lead scores"}, None, 3400)],
+        status="waiting", waiting="permission")
+    session("deck-office", "claude-deck", "Deck office", [
+        peer("chief-of-staff", cos_pid, "Fix the name tags in the office", 600),
+        say("Found it: the tags were anchored below the feet.", 500)], status="busy")
+    return cos, lab, sg_pid, wd_path
+
+
+def office_live(helper):
+    """The office laid out like a real one, and a short recording of people walking."""
+    global demo_agents
+    out = os.path.join(OUT, "office-live.png")
+    for attempt in range(3):
+        new_home()
+        cos, _, _, _ = live_setup()
+        demo_agents = json.dumps(agents)
+        if os.path.exists(out):
+            os.remove(out)
+        app = launch("--open", "deck:office", "-coordinatorId", cos, "--snapshot", out)
+        try:
+            for _ in range(60):
+                if os.path.exists(out):
+                    break
+                time.sleep(0.5)
+        finally:
+            clean_up(app)
+        if os.path.exists(out) and os.path.getsize(out) > 150_000:
+            break
+    # The recording: someone new arrives, one session messages another, and one leaves.
+    frames = tempfile.mkdtemp(prefix="deck-frames-")
+    new_home()
+    cos, lab, sg_pid, wd_path = live_setup()
+    demo_agents = json.dumps(agents)
+    app = launch("--open", "deck:office", "-coordinatorId", cos, "--frames", frames)
+    try:
+        time.sleep(6)
+        session("taxes", "taxes", "File the quarterly taxes", [user("file the quarterly taxes", 5)])
+        time.sleep(5)
+        write(wd_path, [peer("supergrow", sg_pid, "Can you send me this week's top leads for the digest?", 0)], "a")
+        time.sleep(9)
+        lab_record = next(a for a in agents if a.get("sessionId") == lab)
+        os.remove(os.path.join(claude, "sessions", f"{lab_record['pid']}.json"))
+        os.kill(lab_record["pid"], 9)
+        time.sleep(9)
+    finally:
+        clean_up(app)
+    video = os.path.join(OUT, "office-walk.mp4")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", "4", "-pattern_type", "glob", "-i", os.path.join(frames, "frame*.png"),
+                    "-vf", "scale=1200:-2,format=yuv420p", "-c:v", "libx264", "-crf", "24", video], check=True)
+    shutil.rmtree(frames, ignore_errors=True)
+
+
 def finish(reply):
     """Things that happen once Deck is watching: a new reply and a routine run finishing."""
     write(reply, [say("It's a null `userPrefs` on first launch. The fix is one line; want it?", 1)], "a")
@@ -392,6 +470,9 @@ def main():
     try:
         if sys.argv[1:] == ["office"]:
             office(helper)
+            return
+        if sys.argv[1:] == ["office-live"]:
+            office_live(helper)
             return
         shot(helper, lambda id, _: ["--open", id], lambda app: capture(biggest(helper, app), "session.png"))
         shot(helper, lambda id, _: ["--open", id], panels_shot, prompt=True)

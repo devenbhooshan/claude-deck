@@ -1,10 +1,11 @@
 import Foundation
 
 private func live(_ id: String, _ status: SessionStatus = .idle, bg: Bool = false, pid: Int32? = 1,
-                  handoffs: [Handoff] = []) -> Session {
-    var s = session(id, status: status, pid: pid)
+                  handoffs: [Handoff] = [], name: String? = nil, peers: [PeerMessage] = []) -> Session {
+    var s = session(id, status: status, pid: pid, name: name)
     s.isBackground = bg
     s.handoffs = handoffs
+    s.peers = peers
     return s
 }
 
@@ -48,16 +49,19 @@ func officeTests() {
         expectEqual(OfficePlan(.init(live: [])).desks.count, 4)
     }
 
-    test("a session keeps its desk; ended sessions free theirs, and newcomers take the lowest free one") {
-        let plan = OfficePlan(.init(live: [live("new"), live("b"), live("a")], deskOf: ["a": 5, "b": 1, "gone": 0]))
-        expectEqual(plan.deskOf, ["a": 5, "b": 1, "new": 0])
-        expectEqual(plan.desks.count, 8)
-        // Two sessions remembering one desk: the first keeps it.
-        let clash = OfficePlan(.init(live: [live("a"), live("b")], deskOf: ["a": 0, "b": 0, "x": -1]))
-        expectEqual(clash.deskOf, ["a": 0, "b": 1])
-        // A remembered desk far along keeps the rows up to it.
-        expectEqual(OfficePlan(.init(live: [live("a")], deskOf: ["a": 3])).desks.count, 4)
-        expectEqual(OfficePlan(.init(live: [live("a")], deskOf: ["a": 4])).desks.count, 8)
+    test("desks fill from the left: when a session ends, the ones after it move up and the empties stay on the right") {
+        let before = OfficePlan(.init(live: [live("a"), live("b"), live("c")]))
+        expectEqual(before.deskOf, ["a": 0, "b": 1, "c": 2])
+        expectEqual(before.nextDesk, 3)
+        let after = OfficePlan(.init(live: [live("a"), live("c")]))
+        expectEqual(after.deskOf, ["a": 0, "c": 1])
+        expectEqual(after.desks.map { $0.occupant != nil }, [true, true, false, false])
+        expectEqual(after.nextDesk, 2)
+        // A full row grows another, so there's always a next desk.
+        expectEqual(OfficePlan(.init(live: (0..<4).map { live("s\($0)") })).nextDesk, 4)
+        var full = OfficePlan(.init(live: []))
+        full.desks = []
+        expectEqual(full.nextDesk, nil)
     }
 
     test("only running sessions are in the office") {
@@ -214,5 +218,162 @@ func officeLabelTests() {
                        .init(rect: r.offsetBy(dx: 40, dy: 46), priority: 0)]
         let needed = OfficeLabels.place(partial + [.init(rect: r, priority: 1)])
         expectEqual(needed.last!, r.offsetBy(dx: 0, dy: 46))
+    }
+}
+
+func officeMovementTests() {
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    func msg(_ name: String, pid: Int32? = nil, ago: TimeInterval, _ text: String = "Please look at this") -> PeerMessage {
+        PeerMessage(name: name, pid: pid, at: now.addingTimeInterval(-ago), text: text)
+    }
+
+    test("every name tag sits over its own session: the anchor is the person's seat, or where they stood up") {
+        let plan = OfficePlan(.init(live: [live("cos", pid: 10, name: "chief-of-staff"), live("a"), live("b"), live("c"), live("d")],
+                                    coordinator: "cos"))
+        for (id, p) in plan.placements {
+            expectEqual(p.spot(standing: false), p.seat.at)
+            let up = p.spot(standing: true)
+            if p.seat.facing == .away {
+                // Beside the chair, never as far as the next desk.
+                expect(abs(up.x - p.seat.at.x) <= 0.5 + 1e-9 && abs(up.y - p.seat.at.y) <= 0.15 + 1e-9, "\(id) stood too far from its seat")
+            } else {
+                expectEqual(up, p.seat.at)
+            }
+        }
+        // Each desk's occupant is the one whose placement is that desk.
+        for desk in plan.desks { if let id = desk.occupant { expectEqual(plan.placements[id]?.seat, desk.seat) } }
+    }
+
+    test("a coordinator's room holds the sessions it messaged in the last day, by process or by name") {
+        let cos = live("cos", pid: 10, name: "chief-of-staff")
+        let viaPid = live("supergrow", pid: 20, name: "supergrow", peers: [msg("old-name", pid: 10, ago: 3600)])
+        let viaName = live("warmdogo", pid: 21, peers: [msg("chief-of-staff", ago: 7200)])
+        let stale = live("agents-lab", pid: 22, peers: [msg("chief-of-staff", pid: 10, ago: OfficePlan.directedFor + 1)])
+        let stranger = live("x", pid: 23, peers: [msg("someone-else", pid: 99, ago: 60)])
+        let plan = OfficePlan(.init(live: [cos, viaPid, viaName, stale, stranger], coordinator: "cos", now: now))
+        expectEqual(plan.rooms[0].lead, "cos")
+        expectEqual(plan.rooms[0].members, ["supergrow", "warmdogo"])
+        expectEqual(plan.deskOf, ["agents-lab": 0, "x": 1])
+        // Without a coordinator (or once it ends), nobody is in a room.
+        let alone = OfficePlan(.init(live: [viaPid, viaName], now: now))
+        expectEqual(alone.rooms.count, 1)
+        // Messaged by two leads: the newer message wins; started by one: that one, whatever the messages say.
+        let lead2 = live("lead2", pid: 11, name: "lead2")
+        let both = live("both", pid: 24, peers: [msg("chief-of-staff", pid: 10, ago: 600), msg("lead2", pid: 11, ago: 60)])
+        let started = live("started", pid: 25, peers: [msg("lead2", pid: 11, ago: 60)])
+        let two = OfficePlan(.init(live: [cos, lead2, both, started], coordinator: "cos", leads: ["lead2"],
+                                   spawnedBy: ["started": "cos"], now: now))
+        expectEqual(two.rooms.first { $0.lead == "lead2" }?.members, ["both"])
+        expectEqual(two.rooms.first { $0.lead == "cos" }?.members, ["started"])
+    }
+
+    test("peer messages: the newest from each sender, with its first line, kept across the tail") {
+        func line(_ name: String, _ pid: Int?, _ ts: String, _ body: String, queued: Bool = false) -> Data {
+            var origin: [String: Any] = ["kind": "peer", "name": name, "body": body]
+            if let pid { origin["verifiedPeerPid"] = pid }
+            let obj: [String: Any] = queued
+                ? ["type": "attachment", "timestamp": ts, "attachment": ["type": "queued_command", "origin": origin]]
+                : ["type": "user", "isMeta": true, "timestamp": ts, "origin": origin]
+            return try! JSONSerialization.data(withJSONObject: obj)
+        }
+        let lines = [
+            line("cos", 10, "2026-11-29T03:00:00.000Z", "First\nsecond line"),
+            line("cos", 10, "2026-11-29T04:00:00.000Z", "Newer one"),
+            line("cos", 10, "2026-11-29T02:00:00.000Z", "Out of order, older"),
+            line("lab", nil, "2026-11-29T05:00:00.000Z", "From the lab", queued: true),
+            Data(#"{"type":"user","origin":{"kind":"peer","name":"x"},"timestamp":"not a date"}"#.utf8),
+            Data(#"{"kind":"peer" broken"#.utf8),
+            Data(#"{"type":"user","origin":{"kind":"human","name":"me","body":"\"kind\":\"peer\""},"timestamp":"2026-11-29T05:00:00.000Z"}"#.utf8),
+        ]
+        let found = PeerMessage.all(in: lines)
+        expectEqual(found.map(\.name), ["cos", "lab"])
+        expectEqual(found[0].text, "Newer one")
+        expectEqual(found[0].pid, 10)
+        expectEqual(found[1].pid, nil)
+        expectEqual(PeerMessage.all(in: [line("cos", 10, "2026-11-29T03:00:00.000Z", "")]).first?.text, "")
+        let noBody = Data(#"{"type":"user","isMeta":true,"timestamp":"2026-11-29T03:00:00.000Z","origin":{"kind":"peer","name":"quiet"}}"#.utf8)
+        expectEqual(PeerMessage.all(in: [noBody]).first?.text, "")
+        // Kept ones the tail no longer reaches stay; a newer one replaces an older.
+        let kept = [PeerMessage(name: "old", pid: 5, at: Date(timeIntervalSince1970: 1), text: "long ago"),
+                    PeerMessage(name: "cos", pid: 10, at: Date(timeIntervalSince1970: 2), text: "stale")]
+        let merged = PeerMessage.merge(found, kept)
+        expectEqual(merged.map(\.name), ["old", "cos", "lab"])
+        expectEqual(merged[1].text, "Newer one")
+    }
+
+    test("walking routes go round furniture, by the aisles, the corridor and room doors") {
+        let plan = OfficePlan(.init(live: [live("cos"), live("m"), live("a")], coordinator: "cos", spawnedBy: ["m": "cos"]))
+        let desk = plan.placements["a"]!.seat.at
+        let toHub = OfficeRoute.toHub(desk, in: plan)
+        expectEqual(toHub.first, desk)
+        expectEqual(toHub.last, OfficeRoute.hub)
+        expectEqual(toHub[1], CGPoint(x: desk.x, y: desk.y + 0.75))
+        // From the far side of the table: behind the chairs, to the door, out to the corridor.
+        let far = plan.placements["m"]!.seat.at
+        let out = OfficeRoute.toHub(far, in: plan)
+        let room = plan.rooms[0]
+        expect(out[1].y < room.table.minY, "goes behind the far chairs")
+        expectEqual(out[2].x, room.origin.x + room.size.width - 0.875)
+        expect(out.contains(CGPoint(x: out[2].x, y: OfficeRoute.corridor)))
+        // From the head of the table: round its end first.
+        let head = OfficeRoute.toHub(plan.placements["cos"]!.seat.at, in: plan)
+        expectEqual(head[1], CGPoint(x: room.origin.x + 0.6, y: room.headSeat.at.y))
+        expect(head[2].y > room.table.maxY, "then in front of the near chairs")
+        // Near side: in front of the chairs.
+        let near = OfficeRoute.toHub(room.seat(1).at, in: plan)
+        expect(near[1].y > room.table.maxY)
+        // Joined up, without repeats.
+        let move = OfficeRoute.between(desk, far, in: plan)
+        expectEqual(move.first, desk)
+        expectEqual(move.last, far)
+        expectEqual(move.filter { $0 == OfficeRoute.hub }.count, 1)
+        // Within a room they meet at its door, without going out to the lobby.
+        let inRoom = OfficeRoute.between(far, room.seat(1).at, in: plan)
+        expect(!inRoom.contains(OfficeRoute.hub) && !inRoom.contains { $0.y >= OfficeRoute.corridor }, "stays in the room")
+        // Along one aisle, straight there.
+        let two = OfficePlan(.init(live: [live("x"), live("y")]))
+        let a = two.placements["x"]!.seat.at, b = two.placements["y"]!.seat.at
+        expectEqual(OfficeRoute.between(a, b, in: two), [a, CGPoint(x: a.x, y: a.y + 0.75), CGPoint(x: b.x, y: b.y + 0.75), b])
+        expectEqual(OfficeRoute.arriving(at: desk, in: plan).first, OfficeRoute.outside)
+        expectEqual(OfficeRoute.arriving(at: desk, in: plan).last, desk)
+        expectEqual(OfficeRoute.leaving(from: desk, in: plan).last, OfficeRoute.outside)
+        expectEqual(OfficeRoute.tidy([.zero, .zero, CGPoint(x: 1, y: 0)]), [.zero, CGPoint(x: 1, y: 0)])
+    }
+
+    test("a walk moves at an even pace and faces the way it's going") {
+        let start = Date(timeIntervalSince1970: 0)
+        let walk = OfficeWalk(points: [.zero, CGPoint(x: 2.2, y: 0), CGPoint(x: 2.2, y: -2.2)], start: start)
+        expectEqual(walk.length, 4.4)
+        expectEqual(walk.duration, 2)
+        expectEqual(walk.end, start.addingTimeInterval(2))
+        let early = walk.at(start.addingTimeInterval(-1))
+        expectEqual(early.point, .zero)
+        expectEqual(early.facing, .right)
+        let half = walk.at(start.addingTimeInterval(0.5))
+        expectEqual(half.point, CGPoint(x: 1.1, y: 0))
+        expect(!half.done)
+        expectEqual(walk.at(start.addingTimeInterval(1.5)).facing, .away)
+        let end = walk.at(start.addingTimeInterval(9))
+        expectEqual(end.point, CGPoint(x: 2.2, y: -2.2))
+        expect(end.done)
+        expectEqual(end.facing, .away)
+        expectEqual(OfficeWalk(points: [.zero], start: start).at(start).facing, .toward)
+        expectEqual(OfficeWalk.facing(from: .zero, to: CGPoint(x: 0, y: 1)), .toward)
+        expectEqual(OfficeWalk.facing(from: .zero, to: CGPoint(x: -1, y: 0)), .toward)
+    }
+
+    test("a new message between running sessions is a visit; old ones, unknown senders and new receivers aren't") {
+        let cos = live("cos", pid: 10, name: "chief-of-staff")
+        let before: [String: [PeerMessage]] = ["sg": [msg("chief-of-staff", pid: 10, ago: 600)], "self": []]
+        let sg = live("sg", pid: 20, peers: [msg("chief-of-staff", pid: 10, ago: 30, "Ship the fix\nmore"), msg("ghost", pid: 99, ago: 20)])
+        let same = live("sg2", pid: 21, peers: [msg("chief-of-staff", pid: 10, ago: 600)])
+        let fresh = live("new", pid: 22, peers: [msg("chief-of-staff", pid: 10, ago: 5)])
+        let selfie = live("self", pid: 23, name: "self", peers: [msg("self", pid: 23, ago: 5)])
+        let visits = OfficeVisit.new(before: before.merging(["sg2": same.peers]) { a, _ in a }, live: [cos, sg, same, fresh, selfie])
+        expectEqual(visits, [OfficeVisit(from: "cos", to: "sg", text: "Ship the fix\nmore", at: now.addingTimeInterval(-30))])
+        let older = OfficeVisit.new(before: ["sg": [], "b": []], live: [cos, sg, live("b", pid: 30, peers: [msg("chief-of-staff", pid: 10, ago: 300)])])
+        expectEqual(older.map(\.to), ["b", "sg"])
+        let seat = OfficeSeat(at: CGPoint(x: 2, y: 10), facing: .away)
+        expectEqual(OfficeVisit.spot(beside: seat), CGPoint(x: 2.55, y: 10.45))
     }
 }

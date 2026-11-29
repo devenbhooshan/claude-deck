@@ -115,43 +115,25 @@ final class SessionStore {
     private(set) var officeLeads = UserDefaults.standard.stringArray(forKey: "officeLeads") ?? [] {
         didSet { UserDefaults.standard.set(officeLeads, forKey: "officeLeads") }
     }
-    /// The desk each solo session sat at, so it keeps its place.
-    private(set) var officeDesks = UserDefaults.standard.dictionary(forKey: "officeDesks") as? [String: Int] ?? [:] {
-        didSet { UserDefaults.standard.set(officeDesks, forKey: "officeDesks") }
-    }
-    /// Where the next session you start goes, when you started it from an empty desk or room.
-    var officeClaim: OfficeClaim?
-    enum OfficeClaim: Equatable { case desk(Int), room }
+    /// A session you start next leads a team, when you started it from the office's empty meeting
+    /// room. (From an empty desk it simply takes the next desk: desks fill from the left.)
+    var officeStartsTeam = false
 
     /// Who sits where in the office now.
     var officePlan: OfficePlan {
         OfficePlan(.init(live: live, coordinator: coordinatorId, leads: officeLeads, spawnedBy: spawnedBy,
-                         deskOf: officeDesks, ghosts: Office.ghosts(live: live, done: sentHandoffs.union(dismissed))))
+                         ghosts: Office.ghosts(live: live, done: sentHandoffs.union(dismissed))))
     }
-
-    /// Keeps each solo session's desk for next time (only what's changed, and only running sessions'
-    /// links, so the saved lists don't grow forever).
-    func keepOfficeSeats(_ plan: OfficePlan) {
-        var keep = plan.deskOf
-        // A session started from an empty desk keeps its claim until Claude Code registers it.
-        if let id = claimedDesk, keep[id] == nil, let d = officeDesks[id] { keep[id] = d } else { claimedDesk = nil }
-        if keep != officeDesks { officeDesks = keep }
-    }
-    private var claimedDesk: String?
 
     /// A session just started: into the office's chat panel when that's where you are, else opened.
     private func showStarted(_ id: String) {
         if showsOffice { officeChatId = id } else { selectedId = id }
     }
 
-    /// A session started from an empty desk or room takes it.
+    /// A session started from the empty meeting room leads a team there.
     private func claimSeat(for id: String) {
-        switch officeClaim {
-        case .desk(let i): officeDesks[id] = i; claimedDesk = id
-        case .room: officeLeads = officeLeads.filter { lead in lead != id && live.contains { $0.sessionId == lead } } + [id]
-        case nil: break
-        }
-        officeClaim = nil
+        if officeStartsTeam { officeLeads = officeLeads.filter { lead in lead != id && live.contains { $0.sessionId == lead } } + [id] }
+        officeStartsTeam = false
     }
 
     /// The session that coordinates the others (your chief of staff): marked in the sidebar,
@@ -576,6 +558,15 @@ final class SessionStore {
         // The screenshot copy can draw its own window to a file, where screencapture isn't allowed.
         if Bundle.main.bundleIdentifier?.hasSuffix(".demo") == true, let i = args.firstIndex(of: "--snapshot"), args.indices.contains(i + 1) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 12) { Self.snapshot(to: args[i + 1]) }
+        }
+        // And record frames (four a second, for about 24s) into a folder, for a short video.
+        if Bundle.main.bundleIdentifier?.hasSuffix(".demo") == true, let i = args.firstIndex(of: "--frames"), args.indices.contains(i + 1) {
+            let dir = args[i + 1]
+            for k in 0..<96 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3 + Double(k) * 0.25) {
+                    Self.snapshot(to: "\(dir)/frame\(String(format: "%03d", k)).png")
+                }
+            }
         }
     }
 

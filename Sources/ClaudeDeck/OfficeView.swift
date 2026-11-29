@@ -7,6 +7,8 @@ struct OfficeView<Menu: View>: View {
     @Environment(SessionStore.self) private var store
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Inactive: Deck isn't the app in front. The office stops animating then (unless someone's walking).
+    @Environment(\.controlActiveState) private var activeState
     /// Asks to install the permission-request hook, while it isn't (the card the sidebar showed).
     var setupHook: (() -> Void)?
     /// The sidebar's menu for a session, for a right-click on someone.
@@ -16,6 +18,10 @@ struct OfficeView<Menu: View>: View {
     /// The ghost chair you clicked: its card, to start or put off.
     @State private var asking: Handoff?
     @State private var zoom = 1.0
+    /// Who's walking where, and messages being delivered.
+    @State private var motion = OfficeMotion()
+    /// Bumped when the last walk ends, so the frame rate drops back.
+    @State private var settled = 0
 
     private static var topBar: Double { 12 }
 
@@ -28,12 +34,24 @@ struct OfficeView<Menu: View>: View {
                 chat(s).frame(minWidth: 420, idealWidth: 540, maxWidth: 760)
             }
         }
-        .onChange(of: plan.deskOf, initial: true) { store.keepOfficeSeats(plan) }
         // No sidebar here (ContentView hides it): the toolbar has what the sidebar had.
         .navigationTitle("Office")
         .navigationSubtitle(summary)
         .toolbar { toolbar }
         .onExitCommand { if asking != nil { asking = nil } else { store.officeChatId = nil } }
+        .onChange(of: plan, initial: true) { move(plan) }
+        .onChange(of: store.live) { move(store.officePlan) }
+        .task(id: motion.busyUntil) {
+            // Once everyone has arrived, redraw so the frame rate drops back.
+            let wait = motion.busyUntil.timeIntervalSinceNow
+            guard wait > 0 else { return }
+            try? await Task.sleep(for: .seconds(wait + 0.1))
+            settled += 1
+        }
+    }
+
+    private func move(_ plan: OfficePlan) {
+        motion.update(plan, live: store.live, now: Date(), still: reduceMotion)
     }
 
     // MARK: The floor
@@ -50,12 +68,23 @@ struct OfficeView<Menu: View>: View {
                 unread: store.live.reduce(into: [:]) { $0[$1.sessionId] = store.unread($1) },
                 muted: Set(store.live.filter(store.isMuted).map(\.sessionId)), coordinator: store.coordinatorId,
                 hover: hover, open: store.officeChatId, now: Date())
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { timeline in
-                Canvas { ctx, _ in
-                    var live = snapshot
-                    live.now = timeline.date
-                    OfficeRenderer(pen: OfficePen(ctx: ctx, f: frame), s: live, pal: pal,
-                                   t: reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate).draw()
+            // Smooth only while someone walks; otherwise a few frames a second for the small motions
+            // (typing, a raised hand), and none while Deck isn't in front.
+            let moving = motion.busyUntil > Date() && settled >= 0
+            TimelineView(.animation(minimumInterval: moving ? 1.0 / 30 : 1.0 / 6,
+                                    paused: !moving && (reduceMotion || activeState == .inactive))) { timeline in
+                let now = timeline.date
+                let frameNow = motion.frame(at: now)
+                ZStack(alignment: .topLeading) {
+                    Canvas { ctx, _ in
+                        var live = snapshot
+                        live.now = now
+                        live.walking = frameNow.walking
+                        live.leaving = frameNow.leaving
+                        OfficeRenderer(pen: OfficePen(ctx: ctx, f: frame), s: live, pal: pal,
+                                       t: reduceMotion ? 0 : now.timeIntervalSinceReferenceDate).draw()
+                    }
+                    if let talk = frameNow.talk { talkBubble(talk, frame) }
                 }
             }
             .background(pal.backdrop)
@@ -91,6 +120,32 @@ struct OfficeView<Menu: View>: View {
         }
     }
 
+    /// What one session is telling another, over the visitor's head: click it to read it in full
+    /// (in the conversation of the session it went to).
+    private func talkBubble(_ talk: OfficeTalk, _ frame: OfficeFrame) -> some View {
+        let head = frame.pt(talk.point, 2.35)
+        let from = store.session(talk.visit.from).map(store.iconTitle) ?? "A session"
+        let to = store.session(talk.visit.to).map(store.iconTitle) ?? "another session"
+        return Button { store.officeChatId = talk.visit.to } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(from) → \(to)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
+                Text(talk.visit.text.isEmpty ? "…" : talk.visit.text).font(.caption).lineLimit(2)
+                    .foregroundStyle(.primary)
+            }
+            .padding(.horizontal, 9).padding(.vertical, 6)
+            .frame(maxWidth: 240, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: Palette.Radius.medium).fill(Theme.panel)
+                .shadow(color: .black.opacity(0.15), radius: 6, y: 2))
+            .overlay(RoundedRectangle(cornerRadius: Palette.Radius.medium).stroke(Theme.accent.opacity(0.6), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .help("Read the whole message")
+        .fixedSize()
+        .alignmentGuide(.leading) { $0.width / 2 - head.x }
+        .alignmentGuide(.top) { $0.height - head.y }
+        .transition(.opacity)
+    }
+
     private func tap(_ location: CGPoint, _ plan: OfficePlan, _ frame: OfficeFrame) {
         asking = nil
         switch plan.hit(frame.local(location), tile: frame.tile) {
@@ -98,11 +153,12 @@ struct OfficeView<Menu: View>: View {
             store.officeChatId = store.officeChatId == id ? nil : id
         case .ghost(let h):
             asking = h
-        case .desk(let i):
-            store.officeClaim = .desk(i)
+        case .desk:
+            // The new session takes the next desk (they fill from the left).
+            store.officeStartsTeam = false
             store.showNewSession = true
         case .room:
-            store.officeClaim = .room
+            store.officeStartsTeam = true
             store.showNewSession = true
         case nil:
             break
@@ -152,7 +208,7 @@ struct OfficeView<Menu: View>: View {
                 .help("Rules checked before every tool call in every session (⇧⌘P)")
             Button { store.showUsage = true } label: { Label("Usage", systemImage: "gauge.with.dots.needle.33percent") }
                 .help("Your plan usage")
-            Button { store.officeClaim = nil; store.showNewSession = true } label: { Label("New Session", systemImage: "plus") }
+            Button { store.officeStartsTeam = false; store.showNewSession = true } label: { Label("New Session", systemImage: "plus") }
                 .help("Start Claude in a folder (⌘N)")
         }
         ToolbarItemGroup(placement: .primaryAction) {

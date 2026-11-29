@@ -11,12 +11,16 @@ struct OfficeSnapshot {
     var hover: OfficeTarget?
     var open: String?
     var now: Date
+    /// Who's walking this frame (to a new seat, in, or delivering a message), and where.
+    var walking: [String: OfficeWalker] = [:]
+    /// Who's on their way out.
+    var leaving: [OfficeLeaver] = []
 }
 
 /// Draws the office: floors, walls and furniture back to front, then people, then the labels
 /// and bubbles over everything so they're always readable.
 struct OfficeRenderer {
-    let pen: OfficePen
+    var pen: OfficePen
     let s: OfficeSnapshot
     let pal: OfficePalette
     /// Seconds, for the little motions (still when Reduce Motion is on).
@@ -38,6 +42,19 @@ struct OfficeRenderer {
         for desk in plan.desks { deskItems(desk, add) }
         for desk in plan.back { deskItems(desk, add, back: true) }
         decor(add)
+        for (id, w) in s.walking {
+            guard let session = s.sessions[id] else { continue }
+            add(Office.depth(w.point)) { person(session, OfficeSeat(at: w.point, facing: w.facing), walking: true) }
+        }
+        for leaver in s.leaving {
+            add(Office.depth(leaver.walker.point)) {
+                var faded = self
+                var ctx = pen.ctx
+                ctx.opacity = leaver.alpha
+                faded.pen = OfficePen(ctx: ctx, f: f)
+                faded.person(leaver.session, OfficeSeat(at: leaver.walker.point, facing: leaver.walker.facing), walking: true)
+            }
+        }
         for item in items.sorted(by: { $0.depth < $1.depth }) { item.draw() }
         labels()
     }
@@ -73,16 +90,28 @@ struct OfficeRenderer {
         // Under people: a ring for whoever needs you, and for what you're pointing at.
         for (id, p) in plan.placements {
             guard let session = s.sessions[id] else { continue }
+            let at = anchor(session, p).point
             if session.status == .waiting {
                 let pulse = 0.5 + 0.5 * sin(t * 4)
-                ring(p.seat.at, Theme.waiting.opacity(0.35 + 0.35 * pulse), r: 0.5 + 0.06 * pulse)
+                ring(at, Theme.waiting.opacity(0.35 + 0.35 * pulse), r: 0.5 + 0.06 * pulse)
             }
-            if s.hover == .session(id) || s.open == id { ring(p.seat.at, Theme.accent.opacity(0.8), r: 0.48, width: 2.5) }
+            if s.hover == .session(id) || s.open == id { ring(at, Theme.accent.opacity(0.8), r: 0.48, width: 2.5) }
         }
-        for desk in plan.desks where desk.occupant == nil && s.hover == .desk(desk.index) {
+        // Pointing at any empty desk lights up the one a new session takes: the next, after everyone.
+        for desk in plan.desks where desk.index == plan.nextDesk && isDeskHover {
             pen.floor(desk.origin.x - 0.2, desk.origin.y - 0.2, 2.4, 2.3, Theme.accent.opacity(0.14))
             pen.floorOutline(desk.origin.x - 0.2, desk.origin.y - 0.2, 2.4, 2.3, Theme.accent.opacity(0.7), width: 1.5, dash: [5, 4])
         }
+    }
+
+    private var isDeskHover: Bool { if case .desk = s.hover { true } else { false } }
+
+    /// Where someone's name tag and rings go: over them as they walk, else their seat (or the spot
+    /// beside it where they stood up to ask you something). Whether they're on their feet.
+    private func anchor(_ session: Session, _ p: OfficePlacement) -> (point: CGPoint, standing: Bool) {
+        if let w = s.walking[session.sessionId] { return (w.point, true) }
+        let up = session.status == .waiting
+        return (p.spot(standing: up), up)
     }
 
     private func ring(_ at: CGPoint, _ color: Color, r: Double, width: Double = 3) {
@@ -157,7 +186,7 @@ struct OfficeRenderer {
         for (seat, id) in seats {
             guard let id, let session = s.sessions[id] else { continue }
             add(Office.depth(seat.at) - 0.3) { chair(seat) }
-            add(Office.depth(seat.at)) { person(session, seat) }
+            if s.walking[id] == nil { add(Office.depth(seat.at)) { person(session, seat) } }
             add(Office.depth(seat.at) + (seat.facing == .away ? -0.9 : 0.25)) { laptop(seat, session.status) }
         }
         for (k, _) in room.ghosts.enumerated() {
@@ -228,7 +257,7 @@ struct OfficeRenderer {
         let seat = desk.seat
         if let id = desk.occupant, let session = s.sessions[id] {
             add(Office.depth(seat.at) - 0.05) { chair(seat) }
-            add(Office.depth(seat.at)) { person(session, seat) }
+            if s.walking[id] == nil { add(Office.depth(seat.at)) { person(session, seat) } }
         } else {
             add(Office.depth(seat.at) - 0.05) { chair(OfficeSeat(at: CGPoint(x: seat.at.x, y: seat.at.y - 0.3), facing: .away), empty: true) }
         }
@@ -350,22 +379,24 @@ struct OfficeRenderer {
 
     // MARK: People
 
-    private func person(_ session: Session, _ seat: OfficeSeat) {
+    private func person(_ session: Session, _ seat: OfficeSeat, walking: Bool = false) {
         let pose = OfficePose(session.status)
         let hash = session.sessionId.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFFFF }
         let skin = Color(nsColor: Palette.hex(OfficePalette.skins[hash % OfficePalette.skins.count]))
         let hair = Color(nsColor: Palette.hex(OfficePalette.hairs[(hash / 7) % OfficePalette.hairs.count]))
         let shirt = pal.shirt(Office.hue(for: session.cwd))
         // Someone who needs you stands up beside their chair and turns to you.
-        let standing = pose == .handRaised
-        let at = standing && seat.facing == .away ? CGPoint(x: seat.at.x + 0.5, y: seat.at.y + 0.15) : seat.at
-        let facing: OfficeFacing = standing ? .toward : seat.facing
+        let standing = pose == .handRaised || walking
+        let at = pose == .handRaised && !walking && seat.facing == .away ? CGPoint(x: seat.at.x + 0.5, y: seat.at.y + 0.15) : seat.at
+        let facing: OfficeFacing = walking ? seat.facing : standing ? .toward : seat.facing
+        // A gentle stride while walking.
+        let stride = walking ? sin(t * 9) : 0
         let foot = f.pt(at)
         if standing { pen.shadow(at, 0.24, pal.shadow) }
-        let bob = pose == .typing ? sin(t * 14 + Double(hash % 10)) * u * 0.006 : 0
+        let bob = walking ? -abs(stride) * u * 0.012 : pose == .typing ? sin(t * 14 + Double(hash % 10)) * u * 0.006 : 0
         let hipZ = standing ? 0.62 : 0.52
         let torsoH = 0.62
-        let lean = pose == .leaningBack ? -0.12 : 0
+        let lean = pose == .leaningBack && !walking ? -0.12 : 0
         var g = pen.ctx
         g.translateBy(x: foot.x, y: foot.y)
         let hip = CGPoint(x: 0, y: -hipZ * u / 2)
@@ -373,8 +404,10 @@ struct OfficeRenderer {
         // Legs: standing, two; sitting, a lap toward where they face.
         let trousers = pal.dark ? Color(nsColor: Palette.hex(0x2A2E3A)) : Color(nsColor: Palette.hex(0x45506A))
         if standing {
-            g.fill(Path(roundedRect: CGRect(x: -bw * 0.38, y: hip.y, width: bw * 0.32, height: -hip.y), cornerRadius: 2), with: .color(trousers))
-            g.fill(Path(roundedRect: CGRect(x: bw * 0.06, y: hip.y, width: bw * 0.32, height: -hip.y), cornerRadius: 2), with: .color(trousers))
+            // Walking, the legs take turns (each lifts a little).
+            let lift = u * 0.035
+            g.fill(Path(roundedRect: CGRect(x: -bw * 0.38, y: hip.y, width: bw * 0.32, height: -hip.y - max(0, stride) * lift), cornerRadius: 2), with: .color(trousers))
+            g.fill(Path(roundedRect: CGRect(x: bw * 0.06, y: hip.y, width: bw * 0.32, height: -hip.y - max(0, -stride) * lift), cornerRadius: 2), with: .color(trousers))
         } else if facing != .away {
             let dx = facing == .right ? u * 0.18 : 0, dy = facing == .toward ? u * 0.08 : u * 0.04
             g.fill(Path(roundedRect: CGRect(x: -bw * 0.45 + dx * 0.3, y: hip.y - u * 0.02, width: bw * 0.9 + dx, height: u * 0.1 + dy), cornerRadius: 4), with: .color(trousers))
@@ -393,6 +426,15 @@ struct OfficeRenderer {
         let headRect = CGRect(x: headC.x - r, y: headC.y - r, width: r * 2, height: r * 2)
         // Arms by pose.
         let sleeve = shirt.front
+        if walking {
+            // Arms swinging with the stride.
+            for side in [-1.0, 1.0] {
+                var arm = torso
+                arm.translateBy(x: side * bw * 0.5, y: -bh * 0.85)
+                arm.rotate(by: .radians(stride * side * 0.35))
+                arm.fill(Path(roundedRect: CGRect(x: -u * 0.04, y: 0, width: u * 0.08, height: bh * 0.62), cornerRadius: u * 0.04), with: .color(sleeve))
+            }
+        } else {
         switch pose {
         case .handRaised:
             let wave = sin(t * 6) * 0.25
@@ -430,6 +472,7 @@ struct OfficeRenderer {
                     torso.fill(Path(roundedRect: CGRect(x: side * bw * 0.5 - u * 0.045, y: -bh * 0.78 + tap, width: u * 0.09, height: bh * 0.42), cornerRadius: u * 0.04), with: .color(shirt.side))
                 }
             }
+        }
         }
         torso.fill(Path(roundedRect: CGRect(x: -u * 0.04, y: -bh - u * 0.03, width: u * 0.08, height: u * 0.05), cornerRadius: 1), with: .color(skin))
         torso.fill(Path(ellipseIn: headRect), with: .color(skin))
@@ -539,6 +582,8 @@ struct OfficeRenderer {
         var prefersUp = true
         /// A speech-bubble tail under it, in this colour.
         var tail: Color? = nil
+        /// Moved off its spot (to keep clear of another), a thin line leads back to `at`: whose it is stays plain.
+        var leader = false
     }
 
     /// Small enough (a chat open beside the office) that labels go short and ghost tags give way.
@@ -554,7 +599,8 @@ struct OfficeRenderer {
         for room in plan.rooms { all.append(roomPlate(room)) }
         for (id, p) in plan.placements {
             guard let session = s.sessions[id] else { continue }
-            all += personLabels(session, p)
+            let spot = anchor(session, p)
+            all += personLabels(session, at: spot.point, standing: spot.standing)
         }
         for room in plan.rooms {
             for (k, h) in room.ghosts.enumerated() {
@@ -570,8 +616,8 @@ struct OfficeRenderer {
                 }
             }
         }
-        for desk in plan.desks where desk.occupant == nil && s.hover == .desk(desk.index) {
-            all.append(Label(text: Text("+ Start a session here").font(font).foregroundColor(.white),
+        for desk in plan.desks where desk.index == plan.nextDesk && isDeskHover {
+            all.append(Label(text: Text("+ New session").font(font).foregroundColor(.white),
                              at: f.pt(desk.origin.x + 1, desk.origin.y + 0.5, 1.7), fill: Theme.accent, priority: -1))
         }
         let sizes = all.map { pen.measure($0.text, padding: $0.padding) }
@@ -581,6 +627,15 @@ struct OfficeRenderer {
                              priority: label.priority, optional: label.optional, prefersUp: label.prefersUp)
         }
         let placed = OfficeLabels.place(boxes)
+        // Lines first, so the labels sit over them.
+        for (i, label) in all.enumerated() where label.leader {
+            guard let rect = placed[i], rect != boxes[i].rect else { continue }
+            var line = Path()
+            line.move(to: CGPoint(x: rect.midX, y: rect.minY > label.at.y ? rect.minY : rect.maxY))
+            line.addLine(to: label.at)
+            pen.ctx.stroke(line, with: .color(pal.labelText.opacity(0.45)), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+            pen.ctx.fill(Path(ellipseIn: CGRect(x: label.at.x - 2, y: label.at.y - 2, width: 4, height: 4)), with: .color(pal.labelText.opacity(0.55)))
+        }
         // Least important first, so the most important end up on top.
         for i in all.indices.sorted(by: { (all[$0].priority, $0) > (all[$1].priority, $1) }) {
             guard let rect = placed[i] else { continue }
@@ -588,11 +643,6 @@ struct OfficeRenderer {
             pen.pill(label.text, in: rect, fill: label.fill, stroke: label.stroke, dash: label.dash)
             if let color = label.tail { tail(CGPoint(x: rect.midX, y: rect.maxY), color) }
         }
-    }
-
-    /// Where someone's feet are: beside their chair when they've stood up to ask you something.
-    private func foot(_ session: Session, _ p: OfficePlacement) -> CGPoint {
-        session.status == .waiting && p.seat.facing == .away ? CGPoint(x: p.seat.at.x + 0.5, y: p.seat.at.y + 0.15) : p.seat.at
     }
 
     private func statusTint(_ status: SessionStatus) -> Color {
@@ -604,13 +654,11 @@ struct OfficeRenderer {
         }
     }
 
-    /// Someone's name tag, with a status dot (and how long they've been at it): over the head of
-    /// someone facing you, on the floor in front of someone with their back to you. Over the head of
-    /// whoever needs you, what they're asking.
-    private func personLabels(_ session: Session, _ p: OfficePlacement) -> [Label] {
-        let at = f.pt(foot(session, p))
-        let below = p.seat.facing != .toward
-        let headTop = at.y - u * (session.status == .waiting ? 1.02 : 0.9)
+    /// Someone's name tag, with a status dot (and how long they've been at it), over their head
+    /// (`spot`: their feet), so it always sits on them; over that, for whoever needs you, what they're asking.
+    private func personLabels(_ session: Session, at spot: CGPoint, standing: Bool) -> [Label] {
+        let at = f.pt(spot)
+        let headTop = at.y - u * (standing ? 1.02 : 0.9)
         let icon = s.icons[session.sessionId].map { "\($0) " } ?? ""
         let title = short(session.displayTitle, compact ? 11 : u < 60 ? 14 : 20)
         let pulse = session.status == .busy ? 0.55 + 0.45 * sin(t * 5) : 1
@@ -624,13 +672,13 @@ struct OfficeRenderer {
         }
         let open = s.open == session.sessionId || s.hover == .session(session.sessionId)
         let tagHeight = pen.measure(text).height
-        var out = [Label(text: text, at: below ? CGPoint(x: at.x, y: at.y + u * 0.3) : CGPoint(x: at.x, y: headTop), above: !below,
-                         fill: pal.label, stroke: open ? Theme.accent : nil, priority: 1, prefersUp: !below)]
+        var out = [Label(text: text, at: CGPoint(x: at.x, y: headTop), fill: pal.label, stroke: open ? Theme.accent : nil, priority: 1,
+                         leader: true)]
         if session.status == .waiting, let caption = Office.caption(session, now: s.now) {
             let lift = sin(t * 4) * u * 0.02
             let bubble = Text("!  ").font(font.weight(.heavy)).foregroundColor(.white)
                 + Text(short(caption, compact ? 16 : 30)).font(small.weight(.semibold)).foregroundColor(.white)
-            out.append(Label(text: bubble, at: CGPoint(x: at.x, y: (below ? headTop : headTop - tagHeight) - 7 + lift),
+            out.append(Label(text: bubble, at: CGPoint(x: at.x, y: headTop - tagHeight - 7 + lift),
                              fill: Theme.waiting, padding: 7, priority: 0, tail: Theme.waiting))
         }
         return out

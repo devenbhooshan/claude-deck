@@ -86,6 +86,8 @@ struct Session: Identifiable, Equatable {
     var handoffs: [Handoff] = []
     /// Its newest task board (a coordinator's `tasks` block), if it has posted one.
     var tasks: TaskBoard? = nil
+    /// The newest message each other session sent it (see `PeerMessage`).
+    var peers: [PeerMessage] = []
     /// The claude.ai session it's connected to with Remote Control, if it is.
     var remoteId: String? = nil
     /// When its transcript last changed: the last time Claude (or you) wrote anything.
@@ -209,6 +211,18 @@ struct TitleInfo: Equatable {
     var replyTexts: [String] = []
     var handoffs: [Handoff] = []
     var tasks: TaskBoard? = nil
+    /// The newest message from each session that messaged this one (Claude Code's cross-session messages).
+    var peers: [PeerMessage] = []
+}
+
+/// The newest cross-session message one session got from another: who sent it (the sender's name,
+/// and its process when Claude Code verified it) and when.
+struct PeerMessage: Equatable {
+    let name: String
+    let pid: Int32?
+    let at: Date
+    /// Its first line.
+    let text: String
 }
 
 /// A message just sent from Deck, shown until the transcript catches up.
