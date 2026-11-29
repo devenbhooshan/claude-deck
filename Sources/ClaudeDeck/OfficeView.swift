@@ -7,6 +7,8 @@ struct OfficeView<Menu: View>: View {
     @Environment(SessionStore.self) private var store
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Asks to install the permission-request hook, while it isn't (the card the sidebar showed).
+    var setupHook: (() -> Void)?
     /// The sidebar's menu for a session, for a right-click on someone.
     @ViewBuilder let menu: (Session) -> Menu
     @State private var hover: OfficeTarget?
@@ -27,6 +29,7 @@ struct OfficeView<Menu: View>: View {
             }
         }
         .onChange(of: plan.deskOf, initial: true) { store.keepOfficeSeats(plan) }
+        // No sidebar here (ContentView hides it): the toolbar has what the sidebar had.
         .navigationTitle("Office")
         .navigationSubtitle(summary)
         .toolbar { toolbar }
@@ -79,6 +82,9 @@ struct OfficeView<Menu: View>: View {
             }
             .overlay(alignment: .topLeading) { hoverCard(plan, frame, top: inset + Self.topBar) }
             .overlay(alignment: .topLeading) { ghostCard(plan, frame) }
+            .overlay(alignment: .bottomLeading) {
+                if let setupHook { HookSetupCard(action: setupHook).frame(width: 300).padding(12) }
+            }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Office")
             .accessibilityChildren { accessibilityPeople(plan) }
@@ -116,6 +122,39 @@ struct OfficeView<Menu: View>: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        // What the sidebar used to offer, now that the office has no sidebar.
+        ToolbarItemGroup(placement: .navigation) {
+            let needs = store.inbox.filter(\.needsAction).count
+            Button { store.selectedId = SessionStore.inboxId } label: {
+                Label(needs > 0 ? "Needs You (\(needs))" : "Needs You", systemImage: needs > 0 ? "tray.full.fill" : "tray")
+            }
+            .help("Prompts, questions, errors and messages drafted for other sessions, answered in one place (⇧⌘I)")
+            Button { store.selectedId = SessionStore.commsId } label: {
+                Label("Messages Between Sessions", systemImage: "bubble.left.and.bubble.right")
+            }
+            .help("Everything sessions sent each other, and you sent from Deck (⇧⌘M)")
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            Button { store.showSwitcher = true } label: { Label("Search", systemImage: "magnifyingglass") }
+                .help("Jump to a session, search everything, or ask a question (⌘K)")
+            Button { store.showHistory = true } label: { Label("Activity History", systemImage: "clock.arrow.circlepath") }
+                .help("Every PR, ticket and screenshot your sessions touched (⇧⌘H)")
+            Button { store.showRoutines = true } label: {
+                Label("Routines", systemImage: "alarm")
+                    .overlay(alignment: .topTrailing) {
+                        if store.routines.unread > 0 {
+                            Circle().fill(Theme.accent).frame(width: 7, height: 7).offset(x: 3, y: -2)
+                        }
+                    }
+            }
+            .help("Prompts Claude runs on a schedule on this Mac (⇧⌘R)")
+            Button { store.showPolicies = true } label: { Label("Policies", systemImage: "checkmark.shield") }
+                .help("Rules checked before every tool call in every session (⇧⌘P)")
+            Button { store.showUsage = true } label: { Label("Usage", systemImage: "gauge.with.dots.needle.33percent") }
+                .help("Your plan usage")
+            Button { store.officeClaim = nil; store.showNewSession = true } label: { Label("New Session", systemImage: "plus") }
+                .help("Start Claude in a folder (⌘N)")
+        }
         ToolbarItemGroup(placement: .primaryAction) {
             let waiting = store.live.filter { $0.status == .waiting }
             if let next = waiting.first(where: { $0.sessionId != store.officeChatId }) ?? waiting.first {

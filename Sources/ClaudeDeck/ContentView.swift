@@ -9,22 +9,12 @@ struct ContentView: View {
     private var waiting: [Session] { store.live.filter { $0.status == .waiting } }
 
     var body: some View {
-        NavigationSplitView {
-            sidebar
-        } detail: {
+        Group {
+            // The office is the whole window, with no sidebar; everything else is the list view.
             if store.showsOffice {
-                OfficeView { rowMenu($0) }
-            } else if let s = store.session(store.selectedId) {
-                SessionDetailView(session: s).id(s.id)
-            } else if store.selectedId == SessionStore.inboxId {
-                InboxView()
-            } else if store.selectedId == SessionStore.commsId {
-                CommsView()
-            } else if let id = store.selectedId, id.hasPrefix("routine:"), store.routines.routine(String(id.dropFirst(8))) != nil {
-                RoutineDetailView(routineId: String(id.dropFirst(8))).id(id)
+                OfficeView(setupHook: store.hookInstalled ? nil : { confirmHook = true }) { rowMenu($0) }
             } else {
-                // Something no longer there (a session that's gone): the office.
-                OfficeView { rowMenu($0) }
+                NavigationSplitView { sidebar } detail: { detail }
             }
         }
         .tint(Theme.accent)
@@ -36,10 +26,29 @@ struct ContentView: View {
         .animation(.easeOut(duration: 0.15), value: store.showHistory)
         .modifier(Dialogs(newName: $newName))
         .modifier(DeployCommandDialog())
+        // Sheets hang off the window, not the sidebar, so they open in the office too.
+        .modifier(AppSheets(confirmHook: $confirmHook))
         // The "/" menu's commands and skills follow the selected session's project.
         .onChange(of: store.selectedId, initial: true) {
             toolbox.focus(cwd: store.session(store.selectedId)?.cwd)
             store.previewing = nil
+        }
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        if let s = store.session(store.selectedId) {
+            SessionDetailView(session: s).id(s.id)
+        } else if store.selectedId == SessionStore.inboxId {
+            InboxView()
+        } else if store.selectedId == SessionStore.commsId {
+            CommsView()
+        } else if let id = store.selectedId, id.hasPrefix("routine:"), store.routines.routine(String(id.dropFirst(8))) != nil {
+            RoutineDetailView(routineId: String(id.dropFirst(8))).id(id)
+        } else {
+            // A session that's still starting, or one that's gone.
+            Text("Nothing to show here").foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -221,22 +230,6 @@ struct ContentView: View {
                 .help("Start Claude in a folder (⌘N)")
             }
         }
-        .sheet(isPresented: $store.showNewSession) { NewSessionSheet() }
-        .sheet(item: $store.forkTarget) { NewSessionSheet(forking: $0) }
-        .sheet(item: $store.startDraft) { StartDraftSheet(draft: $0) }
-        .sheet(isPresented: $store.showUsage) { UsageSheet() }
-        .sheet(isPresented: $store.showPolicies) { PoliciesSheet() }
-        .sheet(isPresented: $store.showRoutines) { RoutinesSheet() }
-        .sheet(item: Binding(get: { SnippetStore.shared.sheet }, set: { SnippetStore.shared.sheet = $0 })) { SnippetsSheet(target: $0) }
-        .sheet(item: $store.viewing) { file in
-            if FileLinks.kind(of: file.url) == .markdown { MarkdownEditor(url: file.url) } else { FileViewer(url: file.url) }
-        }
-        .confirmationDialog("Show what each permission prompt is asking?", isPresented: $confirmHook) {
-            Button("Add Hook to ~/.claude/settings.json") { store.installHook() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Deck adds a small PermissionRequest hook that saves each request (tool and command) to a file Deck reads. It never answers prompts itself. Your current settings are backed up to settings.json.claudedeck-backup first, and running sessions pick it up without a restart.")
-        }
         .navigationSplitViewColumnWidth(min: 260, ideal: 360, max: 480)
     }
 
@@ -270,6 +263,33 @@ struct ContentView: View {
 }
 
 /// The rename prompt and error alert.
+/// The window's sheets and the hook setup question.
+private struct AppSheets: ViewModifier {
+    @Environment(SessionStore.self) private var store
+    @Binding var confirmHook: Bool
+
+    func body(content: Content) -> some View {
+        @Bindable var store = store
+        return content
+        .sheet(isPresented: $store.showNewSession) { NewSessionSheet() }
+        .sheet(item: $store.forkTarget) { NewSessionSheet(forking: $0) }
+        .sheet(item: $store.startDraft) { StartDraftSheet(draft: $0) }
+        .sheet(isPresented: $store.showUsage) { UsageSheet() }
+        .sheet(isPresented: $store.showPolicies) { PoliciesSheet() }
+        .sheet(isPresented: $store.showRoutines) { RoutinesSheet() }
+        .sheet(item: Binding(get: { SnippetStore.shared.sheet }, set: { SnippetStore.shared.sheet = $0 })) { SnippetsSheet(target: $0) }
+        .sheet(item: $store.viewing) { file in
+            if FileLinks.kind(of: file.url) == .markdown { MarkdownEditor(url: file.url) } else { FileViewer(url: file.url) }
+        }
+        .confirmationDialog("Show what each permission prompt is asking?", isPresented: $confirmHook) {
+            Button("Add Hook to ~/.claude/settings.json") { store.installHook() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Deck adds a small PermissionRequest hook that saves each request (tool and command) to a file Deck reads. It never answers prompts itself. Your current settings are backed up to settings.json.claudedeck-backup first, and running sessions pick it up without a restart.")
+        }
+    }
+}
+
 private struct Dialogs: ViewModifier {
     @Environment(SessionStore.self) private var store
     @Binding var newName: String
@@ -482,7 +502,7 @@ private struct CoordinationRow: View {
     }
 }
 
-private struct HookSetupCard: View {
+struct HookSetupCard: View {
     let action: () -> Void
 
     var body: some View {
