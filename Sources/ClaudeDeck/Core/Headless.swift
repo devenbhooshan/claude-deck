@@ -175,31 +175,18 @@ struct ImagePayload: Equatable {
     }
 }
 
-/// A message you sent while Claude was working, that Claude hasn't read yet. Claude Code takes it in
-/// at its next step, as it does with what you type in the terminal mid-turn (`sent`); a Claude Code
-/// that can't take it back (no `interrupt_cancel_queued_v1`) gets it only once the turn ends.
-/// Either way you can still take it back.
-struct HeldMessage: Equatable, Identifiable {
+/// A message you sent while Claude was working. It went to Claude Code at once, which reads it at
+/// Claude's next step (between tool calls), as with what you type in the terminal mid-turn; until
+/// then it shows as queued.
+struct QueuedMessage: Equatable, Identifiable {
     let id: UUID
     let text: String
-    let images: [ImagePayload]
-    /// It's with Claude Code, waiting for its next step; else Deck holds it until the turn ends.
-    var sent: Bool
-}
-
-/// Something to tell you that came out of a later line from Claude Code.
-enum HeadlessNote: Equatable {
-    /// Stop cancelled these messages before Claude read them: back to the message box.
-    case returned([String])
-    /// Claude had read this one before you took it back, so it's part of the turn.
-    case alreadyRead(String)
 }
 
 /// What Claude Code sent, one stdout line at a time.
 enum HeadlessEvent: Equatable {
-    /// The session (or a turn) started; `mode` is its permission mode as Claude Code reports it.
-    /// `queuesMidTurn`: it takes messages sent during a turn at its next step and can take them back.
-    case started(sessionId: String, mode: String? = nil, queuesMidTurn: Bool = false)
+    /// A turn started (Claude Code sends one system/init per turn); `mode` is its permission mode.
+    case started(sessionId: String, mode: String? = nil)
     /// Its permission mode changed.
     case mode(String)
     case title(String)
@@ -217,8 +204,6 @@ enum HeadlessEvent: Equatable {
     case taken(uuid: String)
     /// Its answer to Deck's `interrupt`: the queued messages it cancelled, by uuid.
     case stopped(requestId: String, cancelled: [String])
-    /// Its answer to Deck's `cancel_async_message`: false if the message had already been read.
-    case withdrawn(requestId: String, cancelled: Bool)
     /// The turn ended. `error` is set when it failed for a reason other than being interrupted.
     case turnEnded(sessionId: String?, error: String?)
     case ignored
@@ -231,11 +216,7 @@ enum HeadlessEvent: Equatable {
         switch type {
         case "system":
             switch obj["subtype"] as? String {
-            case "init":
-                let queues = (obj["capabilities"] as? [String] ?? []).contains("interrupt_cancel_queued_v1")
-                return (obj["session_id"] as? String).map {
-                    .started(sessionId: $0, mode: obj["permissionMode"] as? String, queuesMidTurn: queues)
-                } ?? .ignored
+            case "init": return (obj["session_id"] as? String).map { .started(sessionId: $0, mode: obj["permissionMode"] as? String) } ?? .ignored
             case "status": return (obj["permissionMode"] as? String).map { .mode($0) } ?? .ignored
             case "session_title_changed": return (obj["title"] as? String).map { .title($0) } ?? .ignored
             default: return .ignored
@@ -267,11 +248,8 @@ enum HeadlessEvent: Equatable {
         case "control_response":
             guard let response = obj["response"] as? [String: Any], response["subtype"] as? String == "success",
                   let id = response["request_id"] as? String, let body = response["response"] as? [String: Any] else { return .ignored }
-            if id.hasPrefix(HeadlessOut.interruptPrefix) {
-                return .stopped(requestId: id, cancelled: (body["cancelled"] as? [String] ?? []).map { $0.lowercased() })
-            }
-            if id.hasPrefix(HeadlessOut.withdrawPrefix) { return .withdrawn(requestId: id, cancelled: body["cancelled"] as? Bool == true) }
-            return .ignored
+            guard id.hasPrefix(HeadlessOut.interruptPrefix) else { return .ignored }
+            return .stopped(requestId: id, cancelled: (body["cancelled"] as? [String] ?? []).map { $0.lowercased() })
         case "control_cancel_request":
             return (obj["request_id"] as? String).map { .cancelled(requestId: $0) } ?? .ignored
         case "result":
@@ -329,7 +307,6 @@ enum HeadlessEvent: Equatable {
 /// What Deck writes to Claude Code's stdin, one JSON line each.
 enum HeadlessOut {
     static let interruptPrefix = "deck-interrupt-"
-    static let withdrawPrefix = "deck-withdraw-"
 
     /// The uuid Claude Code echoes back when it reads the message (compared as an exact string).
     static func uuid(_ id: UUID) -> String { id.uuidString.lowercased() }
@@ -343,20 +320,15 @@ enum HeadlessOut {
         return line(obj)
     }
 
-    /// Takes back a message Claude Code is holding for its next step.
-    static func withdraw(_ id: UUID, requestId: String) -> Data {
-        line(["type": "control_request", "request_id": requestId, "request": ["subtype": "cancel_async_message", "message_uuid": uuid(id)]])
-    }
-
     static func setMode(_ mode: PermissionMode, id: String) -> Data {
         line(["type": "control_request", "request_id": id, "request": ["subtype": "set_permission_mode", "mode": mode.rawValue]])
     }
 
-    /// `cancelQueued`: the messages waiting for its next step are cancelled too, not run as a new turn.
-    static func interrupt(id: String, cancelQueued: Bool = false) -> Data {
-        var request: [String: Any] = ["subtype": "interrupt"]
-        if cancelQueued { request["cancel_queued"] = true }
-        return line(["type": "control_request", "request_id": id, "request": request])
+    /// Stops the turn and cancels the messages waiting for Claude's next step, rather than run them
+    /// as a new turn (as Esc does in the terminal; a Claude Code without `interrupt_cancel_queued_v1`
+    /// ignores `cancel_queued` and runs them).
+    static func interrupt(id: String) -> Data {
+        line(["type": "control_request", "request_id": id, "request": ["subtype": "interrupt", "cancel_queued": true]])
     }
 
     /// The reply to a request Deck doesn't handle.
@@ -452,21 +424,22 @@ struct HeadlessState {
     private(set) var title: String?
     /// Its permission mode, as Claude Code last reported it ("auto", "default"…).
     private(set) var mode: String?
-    /// A turn is in progress: from sending a message until Claude Code reports the turn ended.
-    private(set) var busy = false
+    /// Turns Claude Code has started (system/init) that haven't ended (result).
+    private var openTurns = 0
+    /// You sent a message while idle and its turn hasn't started yet.
+    private var starting = false
+    /// A turn is in progress, or about to start with a message Claude hasn't read yet.
+    var busy: Bool { starting || openTurns > 0 || !queued.isEmpty }
     /// When the current turn (or, while one waits, the oldest prompt) began.
     private(set) var since: Date?
     /// Prompts waiting for you, oldest first.
     private(set) var asks: [PermissionAsk] = []
     /// Messages you sent while Claude was working that it hasn't read yet, oldest first.
-    private(set) var held: [HeldMessage] = []
-    /// Claude Code takes what you send mid-turn at its next step (see `HeldMessage`).
-    private(set) var queuesMidTurn = false
-    /// What to tell you, from Claude Code's answers to Stop and take-back (`takeNotes`).
-    private(set) var notes: [HeadlessNote] = []
-    /// Messages a Stop or take-back asked Claude Code to cancel, by request id, until it answers.
-    private var stopping: [String: [HeldMessage]] = [:]
-    private var withdrawing: [String: HeldMessage] = [:]
+    private(set) var queued: [QueuedMessage] = []
+    /// Messages a Stop cancelled, for the message box (`takeReturned`).
+    private(set) var returned: [String] = []
+    /// What each Stop asked Claude Code to cancel, by request id, until it answers.
+    private var stopping: [String: [QueuedMessage]] = [:]
     private(set) var live = LiveReply()
     /// Why the last turn failed, until the next one starts.
     private(set) var lastError: String?
@@ -484,26 +457,16 @@ struct HeadlessState {
     /// Handles one line from Claude Code. Never answers a prompt: only `answer` does.
     mutating func apply(_ event: HeadlessEvent, now: Date = Date()) -> [Data] {
         switch event {
-        case let .started(id, mode, queues):
+        case let .started(id, mode):
             sessionId = id
             if let mode { self.mode = mode }
-            if queues && !queuesMidTurn {
-                queuesMidTurn = true
-                // What you sent before Deck knew can go to Claude Code now.
-                return held.indices.filter { !held[$0].sent }.map { i in
-                    held[i].sent = true
-                    return HeadlessOut.message(held[i].text, images: held[i].images, id: held[i].id)
-                }
-            }
+            if !busy { since = now }
+            starting = false
+            openTurns += 1
         case .taken(let uuid):
-            held.removeAll { HeadlessOut.uuid($0.id) == uuid }
-            // A message that was waiting when the last turn ended starts the next one.
-            if !busy { busy = true; since = now }
+            queued.removeAll { HeadlessOut.uuid($0.id) == uuid }
         case let .stopped(requestId, cancelled):
-            let returned = (stopping.removeValue(forKey: requestId) ?? []).filter { cancelled.contains(HeadlessOut.uuid($0.id)) }
-            if !returned.isEmpty { notes.append(.returned(returned.map(\.text))) }
-        case let .withdrawn(requestId, cancelled):
-            if let m = withdrawing.removeValue(forKey: requestId), !cancelled { notes.append(.alreadyRead(m.text)) }
+            returned += (stopping.removeValue(forKey: requestId) ?? []).filter { cancelled.contains(HeadlessOut.uuid($0.id)) }.map(\.text)
         case .mode(let m):
             mode = m
         case .title(let t):
@@ -523,74 +486,49 @@ struct HeadlessState {
             return [HeadlessOut.unsupported(requestId: id)]
         case let .turnEnded(id, error):
             if let id { sessionId = id }
-            busy = false
-            since = nil
+            // A result ends the oldest open turn, or (failing before it began) the one starting.
+            if openTurns > 0 { openTurns -= 1 } else { starting = false }
+            // Still busy: another turn is open, or Claude Code starts one with what's queued.
+            since = busy ? now : nil
             asks = []
             live.current = nil
             lastError = interrupting ? nil : error
             interrupting = false
-            if held.contains(where: \.sent) {
-                // Claude Code starts the next turn with what's still waiting for it.
-                busy = true
-                since = now
-            } else if !held.isEmpty {
-                // The next message Deck held meanwhile starts the next turn.
-                let next = held.removeFirst()
-                return begin(next.text, images: next.images, id: next.id, now: now)
-            }
         case .ignored:
             break
         }
         return []
     }
 
-    /// Your message: sent now. While Claude works it waits for Claude's next step (or, for a
-    /// Claude Code that can't take it back, for the turn to end) and shows as queued until read.
+    /// Your message, sent now. While Claude works, Claude Code reads it at Claude's next step and
+    /// it shows as queued until then; there's no taking it back once sent, as in the terminal.
     mutating func send(_ text: String, images: [ImagePayload] = [], id: UUID = UUID(), now: Date = Date()) -> [Data] {
-        guard !busy else {
-            held.append(HeldMessage(id: id, text: text, images: images, sent: queuesMidTurn))
-            return queuesMidTurn ? [HeadlessOut.message(text, images: images, id: id)] : []
+        if busy {
+            queued.append(QueuedMessage(id: id, text: text))
+        } else {
+            starting = true
+            since = now
+            lastError = nil
         }
-        return begin(text, images: images, id: id, now: now)
-    }
-
-    private mutating func begin(_ text: String, images: [ImagePayload], id: UUID, now: Date) -> [Data] {
-        busy = true
-        since = now
-        lastError = nil
         return [HeadlessOut.message(text, images: images, id: id)]
     }
 
-    /// Takes a queued message back: the lines to write (asking Claude Code to cancel it, if it has
-    /// it), or nil if Claude has already read it. If Claude reads it before the cancel arrives,
-    /// `notes` says so.
-    mutating func removeHeld(_ id: UUID) -> [Data]? {
-        guard let i = held.firstIndex(where: { $0.id == id }) else { return nil }
-        let m = held.remove(at: i)
-        guard m.sent else { return [] }
-        let requestId = HeadlessOut.withdrawPrefix + "\(nextRequest())"
-        withdrawing[requestId] = m
-        return [HeadlessOut.withdraw(m.id, requestId: requestId)]
-    }
-
-    /// Stops the current turn. The messages you'd queued come back (for the message box), as
-    /// Claude Code does with what you queued when you press Esc: those Deck held at once, those
-    /// Claude Code had in `notes` once it confirms it cancelled them (one it had read stays read).
-    mutating func interrupt() -> (lines: [Data], returned: [HeldMessage]) {
-        guard busy else { return ([], []) }
+    /// Stops the current turn and cancels what's queued. What Claude Code confirms it cancelled
+    /// comes back for the message box (`takeReturned`), as Esc does in the terminal; a message Claude
+    /// had already read stays part of the turn.
+    mutating func interrupt() -> [Data] {
+        guard busy else { return [] }
         let requestId = HeadlessOut.interruptPrefix + "\(nextRequest())"
-        let sent = held.filter(\.sent)
-        if !sent.isEmpty { stopping[requestId] = sent }
-        let returned = held.filter { !$0.sent }
-        held = []
+        stopping[requestId] = queued
+        queued = []
         interrupting = true
-        return ([HeadlessOut.interrupt(id: requestId, cancelQueued: queuesMidTurn)], returned)
+        return [HeadlessOut.interrupt(id: requestId)]
     }
 
-    /// What there is to tell you (`notes`), once.
-    mutating func takeNotes() -> [HeadlessNote] {
-        defer { notes = [] }
-        return notes
+    /// The messages Stop cancelled, once.
+    mutating func takeReturned() -> [String] {
+        defer { returned = [] }
+        return returned
     }
 
     private mutating func nextRequest() -> Int {

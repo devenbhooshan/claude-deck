@@ -221,7 +221,8 @@ struct SessionDetailView: View {
                            onStop: drivable ? { store.interrupt(session) } : nil,
                            // Ctrl+B needs a terminal.
                            onBackground: drivable && !session.isDeckRun ? { store.background(session) } : nil,
-                           onRemoveQueued: drivable ? { store.removeQueued($0, in: session, model: model) } : nil,
+                           // A session Deck runs sent what's queued to Claude Code already.
+                           onRemoveQueued: drivable && !session.isDeckRun ? { store.removeQueued($0, in: session, model: model) } : nil,
                            background: session.background,
                            onStopTask: session.isLive ? { store.stopTask($0, in: session) } : nil,
                            live: liveReply, held: session.isDeckRun ? store.held(session) : nil,

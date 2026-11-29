@@ -27,10 +27,8 @@ final class DeckRunSession {
     /// `/clear` started a new conversation, with a new id, in the same process.
     @ObservationIgnored var onIdChange: ((_ old: String, _ new: String) -> Void)?
     @ObservationIgnored var onExit: ((DeckRunSession) -> Void)?
-    /// Stop cancelled messages Claude Code was holding: back to the message box.
+    /// Stop cancelled messages you'd queued: back to the message box.
     @ObservationIgnored var onReturned: ((_ texts: [String]) -> Void)?
-    /// A message you took back had already been read.
-    @ObservationIgnored var onAlreadyRead: ((_ text: String) -> Void)?
 
     @ObservationIgnored private let process = Process()
     @ObservationIgnored private let input = Pipe()
@@ -86,9 +84,7 @@ final class DeckRunSession {
 
     /// Stops Claude's current turn. The messages you'd queued go back to the message box (`onReturned`).
     func interrupt() {
-        let (lines, returned) = state.interrupt()
-        write(lines)
-        if !returned.isEmpty { onReturned?(returned.map(\.text)) }
+        write(state.interrupt())
         onChange?()
     }
 
@@ -106,15 +102,6 @@ final class DeckRunSession {
     func setMode(_ mode: PermissionMode) {
         write(state.setMode(mode))
         onChange?()
-    }
-
-    /// Takes a queued message back. False if Claude has already read it.
-    @discardableResult
-    func removeHeld(_ id: UUID) -> Bool {
-        guard let lines = state.removeHeld(id) else { return false }
-        write(lines)
-        onChange?()
-        return true
     }
 
     /// Ends the session: stops any turn, then closes Claude Code's input so it exits on its own;
@@ -145,7 +132,7 @@ final class DeckRunSession {
     }
 
     private func handle(_ event: HeadlessEvent) {
-        let before = (state.sessionId, state.status, state.asks.map(\.requestId), state.held.count)
+        let before = (state.sessionId, state.status, state.asks.map(\.requestId), state.queued.count)
         let beforeInfo = (state.title, state.lastError, state.mode)
         write(state.apply(event))
         switch event {
@@ -155,14 +142,10 @@ final class DeckRunSession {
             liveRevision += 1
         }
         if case .text = event { keepPruning() }
-        for note in state.takeNotes() {
-            switch note {
-            case .returned(let texts): onReturned?(texts)
-            case .alreadyRead(let text): onAlreadyRead?(text)
-            }
-        }
+        let returned = state.takeReturned()
+        if !returned.isEmpty { onReturned?(returned) }
         if state.sessionId != before.0 { onIdChange?(before.0, state.sessionId) }
-        let after = (state.sessionId, state.status, state.asks.map(\.requestId), state.held.count)
+        let after = (state.sessionId, state.status, state.asks.map(\.requestId), state.queued.count)
         let afterInfo = (state.title, state.lastError, state.mode)
         if after != before || afterInfo != beforeInfo { onChange?() }
     }
@@ -229,8 +212,6 @@ final class DeckRunHost {
     @ObservationIgnored var onChange: (() -> Void)?
     /// You interrupted a turn: the messages you'd queued, to put back in the message box.
     @ObservationIgnored var onReturned: ((_ sessionId: String, _ texts: [String]) -> Void)?
-    /// A message you took back had already been read by Claude: what it was, for an alert.
-    @ObservationIgnored var onAlreadyRead: ((_ sessionId: String, _ text: String) -> Void)?
     /// A session exited (however it ended).
     @ObservationIgnored var onExited: (() -> Void)?
     /// A session exited without you ending it: what it said, for an alert.
@@ -280,10 +261,6 @@ final class DeckRunHost {
         run.onReturned = { [weak self, weak run] texts in
             guard let self, let run else { return }
             onReturned?(run.sessionId, texts)
-        }
-        run.onAlreadyRead = { [weak self, weak run] text in
-            guard let self, let run else { return }
-            onAlreadyRead?(run.sessionId, text)
         }
         try run.launch(executable: claude, arguments: args, path: Self.path)
         runs[launch.sessionId] = run
@@ -395,13 +372,6 @@ enum DeckRunDriver {
         let run = try run(s)
         guard run.state.busy else { throw Ghostty.Failure.notWorking }
         run.interrupt()
-    }
-
-    static func removeQueued(_ text: String, in s: Session) throws {
-        let run = try run(s)
-        guard let held = run.state.held.first(where: { $0.text == text }), run.removeHeld(held.id) else {
-            throw Ghostty.Failure.queueTaken
-        }
     }
 
     /// Ends and resumes it, so new skills, MCP servers and settings load. Only between turns.

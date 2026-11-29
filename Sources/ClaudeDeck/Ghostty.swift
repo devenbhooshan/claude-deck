@@ -174,7 +174,8 @@ enum Ghostty {
     /// retyping anything, or the kept messages would be sent twice.
     static func removeQueued(_ text: String, from queued: [String], in session: Session,
                              pulledBack: @MainActor () -> Bool) async throws {
-        if session.isDeckRun { return try await DeckRunDriver.removeQueued(text, in: session) }
+        // A session Deck runs sent it to Claude Code already: no taking it back, as in the terminal.
+        if session.isDeckRun { throw Failure.queueTaken }
         let kept = QueuedMessages.without(text, in: queued)
         guard !kept.contains(where: QueuedMessages.hasImage) else { throw Failure.queuedImage }
         guard PromptGuard.canInterrupt(session.pid.flatMap(SessionLoader.record(pid:))) else { throw Failure.queueTaken }
