@@ -317,22 +317,35 @@ struct OfficeRenderer {
     }
 
     private func ghost(_ seat: OfficeSeat) {
-        // A chair waiting for someone you haven't started yet: an outline, and their shape in dashes.
+        // A chair waiting for someone you haven't started yet: a glowing ring on the floor, the chair
+        // outlined, their shape in the accent colour, and a "+" over it.
+        let pulse = 0.5 + 0.5 * sin(t * 2.2)
+        let accent = Theme.accent
+        let c = f.pt(seat.at)
+        let ring = CGRect(x: c.x - u * 0.42, y: c.y - u * 0.21, width: u * 0.84, height: u * 0.42)
+        pen.ctx.fill(Path(ellipseIn: ring), with: .color(accent.opacity(0.14 + 0.1 * pulse)))
+        pen.ctx.stroke(Path(ellipseIn: ring), with: .color(accent.opacity(0.55 + 0.35 * pulse)), style: StrokeStyle(lineWidth: 1.8, dash: [4, 3]))
         let x = seat.at.x - 0.24, y = seat.at.y - 0.24
-        let dashed = StrokeStyle(lineWidth: 1.4, dash: [3, 3])
-        let ink = (pal.dark ? Color.white : pal.ink).opacity(0.55)
+        let dashed = StrokeStyle(lineWidth: 1.6, dash: [3, 2.5])
         var p = Path()
         p.addLines([f.pt(x, y, 0.5), f.pt(x + 0.48, y, 0.5), f.pt(x + 0.48, y + 0.48, 0.5), f.pt(x, y + 0.48, 0.5)])
         p.closeSubpath()
-        pen.ctx.fill(p, with: .color(Theme.accent.opacity(0.10)))
-        pen.ctx.stroke(p, with: .color(ink), style: dashed)
+        pen.ctx.fill(p, with: .color(accent.opacity(0.22)))
+        pen.ctx.stroke(p, with: .color(accent.opacity(0.9)), style: dashed)
         let foot = f.pt(seat.at, 0.55)
-        let body = CGRect(x: foot.x - u * 0.13, y: foot.y - u * 0.3, width: u * 0.26, height: u * 0.3)
-        let head = CGRect(x: foot.x - u * 0.11, y: foot.y - u * 0.52, width: u * 0.22, height: u * 0.22)
-        let pulse = 0.55 + 0.25 * sin(t * 2.2)
-        pen.ctx.fill(Path(roundedRect: body, cornerRadius: u * 0.1), with: .color(Theme.accent.opacity(0.12 * pulse)))
-        pen.ctx.stroke(Path(roundedRect: body, cornerRadius: u * 0.1), with: .color(ink.opacity(pulse)), style: dashed)
-        pen.ctx.stroke(Path(ellipseIn: head), with: .color(ink.opacity(pulse)), style: dashed)
+        let body = CGRect(x: foot.x - u * 0.135, y: foot.y - u * 0.31, width: u * 0.27, height: u * 0.31)
+        let head = CGRect(x: foot.x - u * 0.115, y: foot.y - u * 0.54, width: u * 0.23, height: u * 0.23)
+        for shape in [Path(roundedRect: body, cornerRadius: u * 0.1), Path(ellipseIn: head)] {
+            pen.ctx.fill(shape, with: .color(accent.opacity(0.28 + 0.14 * pulse)))
+            pen.ctx.stroke(shape, with: .color(accent), style: dashed)
+        }
+        // The "+": start them.
+        let badge = CGRect(x: head.midX - u * 0.09, y: head.minY - u * 0.24, width: u * 0.18, height: u * 0.18)
+        pen.ctx.fill(Path(ellipseIn: badge), with: .color(accent))
+        var plus = Path()
+        plus.move(to: CGPoint(x: badge.midX - badge.width * 0.27, y: badge.midY)); plus.addLine(to: CGPoint(x: badge.midX + badge.width * 0.27, y: badge.midY))
+        plus.move(to: CGPoint(x: badge.midX, y: badge.midY - badge.height * 0.27)); plus.addLine(to: CGPoint(x: badge.midX, y: badge.midY + badge.height * 0.27))
+        pen.ctx.stroke(plus, with: .color(.white), style: StrokeStyle(lineWidth: max(1.2, u * 0.025), lineCap: .round))
     }
 
     // MARK: People
@@ -510,28 +523,70 @@ struct OfficeRenderer {
     private var font: Font { .system(size: max(9, min(13, u * 0.19)), weight: .semibold, design: .rounded) }
     private var small: Font { .system(size: max(8.5, min(12, u * 0.17)), weight: .medium, design: .rounded) }
 
+    /// A label to place: where it would like to be, how it looks, and how much it matters.
+    private struct Label {
+        var text: Text
+        /// Its bottom centre (`above`), or its centre.
+        var at: CGPoint
+        var above = true
+        var fill: Color
+        var stroke: Color? = nil
+        var dash: [CGFloat] = []
+        var padding = 5.0
+        /// See OfficeLabels.Box.
+        var priority: Int
+        var optional = false
+        var prefersUp = true
+        /// A speech-bubble tail under it, in this colour.
+        var tail: Color? = nil
+    }
+
+    /// Small enough (a chat open beside the office) that labels go short and ghost tags give way.
+    private var compact: Bool { u < 48 }
+
+    private func short(_ text: String, _ limit: Int) -> String {
+        text.count > limit ? String(text.prefix(limit)) + "…" : text
+    }
+
+    /// Every label, placed so none covers another (OfficeLabels), most important on top.
     private func labels() {
-        for room in plan.rooms { roomPlate(room) }
-        // Back to front, so a tag in front sits over the one behind it.
-        for (id, p) in plan.placements.sorted(by: { Office.depth($0.value.seat.at) < Office.depth($1.value.seat.at) }) {
+        var all: [Label] = []
+        for room in plan.rooms { all.append(roomPlate(room)) }
+        for (id, p) in plan.placements {
             guard let session = s.sessions[id] else { continue }
-            nameTag(session, p)
+            all += personLabels(session, p)
         }
         for room in plan.rooms {
             for (k, h) in room.ghosts.enumerated() {
                 let seat = room.seat(room.members.count + k)
-                let at = f.pt(seat.at.x, seat.at.y, 0)
+                let at = f.pt(seat.at)
                 let hovered = s.hover == .ghost(h)
-                pen.pill(Text("+ \(h.target)").font(font).foregroundColor(Theme.accent), at: CGPoint(x: at.x, y: at.y + u * 0.2),
-                         fill: pal.label.opacity(hovered ? 1 : 0.85), stroke: Theme.accent.opacity(hovered ? 1 : 0.6), dash: [3, 2])
+                all.append(Label(text: Text("+ " + short(h.target, compact ? 10 : 18)).font(font).foregroundColor(Theme.accent),
+                                 at: CGPoint(x: at.x, y: at.y + u * 0.22), above: false, fill: pal.label.opacity(hovered ? 1 : 0.92),
+                                 stroke: Theme.accent, dash: [3, 2], priority: hovered ? -1 : 2, optional: !hovered, prefersUp: false))
                 if hovered {
-                    pen.pill(Text("Click to start").font(small).foregroundColor(.white), at: CGPoint(x: at.x, y: at.y - u * 0.62), fill: Theme.accent, above: true)
+                    all.append(Label(text: Text("Click to start").font(small).foregroundColor(.white), at: f.pt(seat.at, 1.45),
+                                     fill: Theme.accent, priority: -1))
                 }
             }
         }
         for desk in plan.desks where desk.occupant == nil && s.hover == .desk(desk.index) {
-            let at = f.pt(desk.origin.x + 1, desk.origin.y + 0.5, 1.7)
-            pen.pill(Text("+ Start a session here").font(font).foregroundColor(.white), at: at, fill: Theme.accent, above: true)
+            all.append(Label(text: Text("+ Start a session here").font(font).foregroundColor(.white),
+                             at: f.pt(desk.origin.x + 1, desk.origin.y + 0.5, 1.7), fill: Theme.accent, priority: -1))
+        }
+        let sizes = all.map { pen.measure($0.text, padding: $0.padding) }
+        let boxes = zip(all, sizes).map { label, size in
+            OfficeLabels.Box(rect: CGRect(x: label.at.x - size.width / 2, y: label.above ? label.at.y - size.height : label.at.y - size.height / 2,
+                                          width: size.width, height: size.height),
+                             priority: label.priority, optional: label.optional, prefersUp: label.prefersUp)
+        }
+        let placed = OfficeLabels.place(boxes)
+        // Least important first, so the most important end up on top.
+        for i in all.indices.sorted(by: { (all[$0].priority, $0) > (all[$1].priority, $1) }) {
+            guard let rect = placed[i] else { continue }
+            let label = all[i]
+            pen.pill(label.text, in: rect, fill: label.fill, stroke: label.stroke, dash: label.dash)
+            if let color = label.tail { tail(CGPoint(x: rect.midX, y: rect.maxY), color) }
         }
     }
 
@@ -549,17 +604,15 @@ struct OfficeRenderer {
         }
     }
 
-    /// The name over someone's head, with a status dot (and how long they've been at it), and over
-    /// that, for whoever needs you, what they're asking.
-    private func nameTag(_ session: Session, _ p: OfficePlacement) {
+    /// Someone's name tag, with a status dot (and how long they've been at it): over the head of
+    /// someone facing you, on the floor in front of someone with their back to you. Over the head of
+    /// whoever needs you, what they're asking.
+    private func personLabels(_ session: Session, _ p: OfficePlacement) -> [Label] {
         let at = f.pt(foot(session, p))
-        // Over the head of someone facing you; on the floor in front of someone with their back to
-        // you (desks, the table's near side, its head), where it can't cover the people behind.
         let below = p.seat.facing != .toward
         let headTop = at.y - u * (session.status == .waiting ? 1.02 : 0.9)
         let icon = s.icons[session.sessionId].map { "\($0) " } ?? ""
-        let limit = u < 60 ? 14 : 20
-        let title = String(session.displayTitle.prefix(limit)) + (session.displayTitle.count > limit ? "…" : "")
+        let title = short(session.displayTitle, compact ? 11 : u < 60 ? 14 : 20)
         let pulse = session.status == .busy ? 0.55 + 0.45 * sin(t * 5) : 1
         var text = Text("● ").font(.system(size: max(7, u * 0.11))).foregroundColor(statusTint(session.status).opacity(pulse))
             + Text(icon + title).font(font).foregroundColor(pal.labelText)
@@ -570,15 +623,34 @@ struct OfficeRenderer {
             text = text + Text("  ✉︎ \(n)").font(small).foregroundColor(Theme.accent)
         }
         let open = s.open == session.sessionId || s.hover == .session(session.sessionId)
-        let tag = below
-            ? pen.pill(text, at: CGPoint(x: at.x, y: at.y + u * 0.3), fill: pal.label, stroke: open ? Theme.accent : nil)
-            : pen.pill(text, at: CGPoint(x: at.x, y: headTop), fill: pal.label, stroke: open ? Theme.accent : nil, above: true)
-        guard session.status == .waiting, let caption = Office.caption(session, now: s.now) else { return }
-        let short = String(caption.prefix(30)) + (caption.count > 30 ? "…" : "")
-        let lift = sin(t * 4) * u * 0.02
-        let r = pen.pill(Text("!  ").font(font.weight(.heavy)).foregroundColor(.white) + Text(short).font(small.weight(.semibold)).foregroundColor(.white),
-                         at: CGPoint(x: at.x, y: (below ? headTop : tag.minY) - 7 + lift), fill: Theme.waiting, above: true, padding: 7)
-        tail(CGPoint(x: at.x, y: r.maxY), Theme.waiting)
+        let tagHeight = pen.measure(text).height
+        var out = [Label(text: text, at: below ? CGPoint(x: at.x, y: at.y + u * 0.3) : CGPoint(x: at.x, y: headTop), above: !below,
+                         fill: pal.label, stroke: open ? Theme.accent : nil, priority: 1, prefersUp: !below)]
+        if session.status == .waiting, let caption = Office.caption(session, now: s.now) {
+            let lift = sin(t * 4) * u * 0.02
+            let bubble = Text("!  ").font(font.weight(.heavy)).foregroundColor(.white)
+                + Text(short(caption, compact ? 16 : 30)).font(small.weight(.semibold)).foregroundColor(.white)
+            out.append(Label(text: bubble, at: CGPoint(x: at.x, y: (below ? headTop : headTop - tagHeight) - 7 + lift),
+                             fill: Theme.waiting, padding: 7, priority: 0, tail: Theme.waiting))
+        }
+        return out
+    }
+
+    private func roomPlate(_ room: OfficeRoom) -> Label {
+        if let lead = room.lead.flatMap({ s.sessions[$0] }) {
+            // On the back wall, over the room.
+            let who = lead.sessionId == s.coordinator ? (compact ? "★ Team" : "★ Coordinator's team") : "Team"
+            let ghosts = room.ghosts.isEmpty ? "" : " · \(room.ghosts.count) to start"
+            let count = compact ? " · \(room.members.count + 1)" : " · \(room.members.count + 1) in the room"
+            return Label(text: Text(who).font(small.weight(.semibold)).foregroundColor(pal.labelText)
+                         + Text(count + ghosts).font(small).foregroundColor(pal.labelText.opacity(0.65)),
+                         at: f.pt(room.origin.x + 1.6, 0, 2.25), above: false, fill: pal.label.opacity(0.9), priority: 3, optional: true)
+        }
+        let hovered = s.hover == .room(room.index)
+        return Label(text: Text("+ Start a team here").font(font).foregroundColor(hovered ? .white : pal.labelText.opacity(0.7)),
+                     at: f.pt(room.origin.x + room.size.width / 2, room.size.height / 2, 1.3),
+                     fill: hovered ? Theme.accent : pal.label.opacity(0.8), stroke: hovered ? nil : pal.labelText.opacity(0.25),
+                     dash: [4, 3], priority: hovered ? -1 : 3, optional: !hovered)
     }
 
     private func tail(_ at: CGPoint, _ color: Color) {
@@ -588,20 +660,4 @@ struct OfficeRenderer {
         pen.ctx.fill(p, with: .color(color))
     }
 
-    private func roomPlate(_ room: OfficeRoom) {
-        if let lead = room.lead.flatMap({ s.sessions[$0] }) {
-            // On the back wall, over the room.
-            let at = f.pt(room.origin.x + 1.6, 0, 2.25)
-            let who = lead.sessionId == s.coordinator ? "★ Coordinator's team" : "Team"
-            let ghosts = room.ghosts.isEmpty ? "" : " · \(room.ghosts.count) to start"
-            pen.pill(Text(who).font(small.weight(.semibold)).foregroundColor(pal.labelText)
-                     + Text(" · \(room.members.count + 1) in the room" + ghosts).font(small).foregroundColor(pal.labelText.opacity(0.65)),
-                     at: at, fill: pal.label.opacity(0.9))
-        } else {
-            let hovered = s.hover == .room(room.index)
-            let at = f.pt(room.origin.x + room.size.width / 2, room.size.height / 2, 1.3)
-            pen.pill(Text("+ Start a team here").font(font).foregroundColor(hovered ? .white : pal.labelText.opacity(0.7)),
-                     at: at, fill: hovered ? Theme.accent : pal.label.opacity(0.8), stroke: hovered ? nil : pal.labelText.opacity(0.25), dash: [4, 3], above: true)
-        }
-    }
 }

@@ -288,3 +288,44 @@ extension Office {
         }
     }
 }
+
+/// Keeps the office's labels from covering each other: each, in order of importance, takes its
+/// own spot or the nearest free one a step up or down; one that's optional and finds none is left out.
+enum OfficeLabels {
+    struct Box: Equatable {
+        /// Where it would like to be.
+        var rect: CGRect
+        /// Lower goes first (and is drawn on top).
+        var priority: Int
+        /// Left out rather than drawn over another.
+        var optional = false
+        /// Try moving up before down (labels over heads; tags under feet move down first).
+        var prefersUp = true
+    }
+
+    /// Each box's final place, in the order given; nil for one left out.
+    static func place(_ boxes: [Box], gap: Double = 3) -> [CGRect?] {
+        var out = [CGRect?](repeating: nil, count: boxes.count)
+        var placed: [CGRect] = []
+        let order = boxes.indices.sorted { (boxes[$0].priority, $0) < (boxes[$1].priority, $1) }
+        for i in order {
+            let box = boxes[i]
+            let step = box.rect.height + gap
+            let moves: [Double] = box.prefersUp ? [0, -1, 1, -2, 2] : [0, 1, -1, 2, -2]
+            let candidates = moves.map { box.rect.offsetBy(dx: 0, dy: $0 * step) }
+            func overlap(_ r: CGRect) -> Double {
+                placed.reduce(0) { sum, p in
+                    let x = r.intersection(p)
+                    return x.isNull ? sum : sum + x.width * x.height
+                }
+            }
+            if let free = candidates.first(where: { overlap($0) == 0 }) {
+                out[i] = free
+            } else if !box.optional {
+                out[i] = candidates.min { overlap($0) < overlap($1) }
+            }
+            if let r = out[i] { placed.append(r) }
+        }
+        return out
+    }
+}

@@ -187,3 +187,32 @@ func officeTests() {
         expectEqual(Office.caption(s), nil)
     }
 }
+
+func officeLabelTests() {
+    let r = CGRect(x: 0, y: 100, width: 80, height: 20)
+    test("labels keep their own spot when it's free") {
+        let far = r.offsetBy(dx: 200, dy: 0)
+        expectEqual(OfficeLabels.place([.init(rect: r, priority: 0), .init(rect: far, priority: 1)]), [r, far])
+    }
+    test("a later label moves to the nearest free spot: up for one over a head, down for one under feet") {
+        let up = OfficeLabels.place([.init(rect: r, priority: 0), .init(rect: r, priority: 1)])
+        expectEqual(up[1], r.offsetBy(dx: 0, dy: -23))
+        let down = OfficeLabels.place([.init(rect: r, priority: 0), .init(rect: r, priority: 1, prefersUp: false)])
+        expectEqual(down[1], r.offsetBy(dx: 0, dy: 23))
+        // Importance, not order given, decides who moves.
+        let swapped = OfficeLabels.place([.init(rect: r, priority: 1), .init(rect: r, priority: 0)])
+        expectEqual(swapped[1], r)
+        expectEqual(swapped[0], r.offsetBy(dx: 0, dy: -23))
+    }
+    test("with nowhere free, an optional label is left out and a needed one takes the least covered spot") {
+        let wall = (-3...3).map { OfficeLabels.Box(rect: r.offsetBy(dx: 0, dy: Double($0) * 23), priority: 0) }
+        let optional = OfficeLabels.place(wall + [.init(rect: r, priority: 1, optional: true)])
+        expectEqual(optional.last!, nil)
+        // Everything's taken but the spot two steps down is only half covered.
+        let partial = [OfficeLabels.Box(rect: r, priority: 0), .init(rect: r.offsetBy(dx: 0, dy: -23), priority: 0),
+                       .init(rect: r.offsetBy(dx: 0, dy: 23), priority: 0), .init(rect: r.offsetBy(dx: 0, dy: -46), priority: 0),
+                       .init(rect: r.offsetBy(dx: 40, dy: 46), priority: 0)]
+        let needed = OfficeLabels.place(partial + [.init(rect: r, priority: 1)])
+        expectEqual(needed.last!, r.offsetBy(dx: 0, dy: 46))
+    }
+}

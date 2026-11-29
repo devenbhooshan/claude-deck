@@ -161,6 +161,22 @@ struct OfficePen {
         ctx.fill(Path(ellipseIn: CGRect(x: c.x - rx * u, y: c.y - rx * u * 0.42, width: rx * u * 2, height: rx * u * 0.84)), with: .color(color))
     }
 
+    /// The size a pill around `text` takes.
+    func measure(_ text: Text, padding: Double = 5) -> CGSize {
+        let size = ctx.resolve(text).measure(in: CGSize(width: 400, height: 100))
+        return CGSize(width: size.width + padding * 2, height: size.height + padding * 0.8)
+    }
+
+    /// A pill with text in it, filling `rect`.
+    func pill(_ text: Text, in rect: CGRect, fill: Color, stroke: Color? = nil, dash: [CGFloat] = []) {
+        let shape = Path(roundedRect: rect, cornerRadius: rect.height / 2)
+        var shadowed = ctx
+        shadowed.addFilter(.shadow(color: .black.opacity(0.12), radius: 2, y: 1))
+        shadowed.fill(shape, with: .color(fill))
+        if let stroke { ctx.stroke(shape, with: .color(stroke), style: StrokeStyle(lineWidth: 1, dash: dash)) }
+        ctx.draw(ctx.resolve(text), at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
+    }
+
     /// A pill with text in it, centred at `at` (or with its bottom there).
     @discardableResult
     func pill(_ text: Text, at: CGPoint, fill: Color, stroke: Color? = nil, dash: [CGFloat] = [], above: Bool = false,
