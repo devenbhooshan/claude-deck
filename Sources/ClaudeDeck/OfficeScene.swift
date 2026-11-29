@@ -584,6 +584,8 @@ struct OfficeRenderer {
         var tail: Color? = nil
         /// Moved off its spot (to keep clear of another), a thin line leads back to `at`: whose it is stays plain.
         var leader = false
+        /// Not drawn: only keeps other labels off something (a lead, so they never cover them).
+        var keepClear: CGRect? = nil
     }
 
     /// Small enough (a chat open beside the office) that labels go short and ghost tags give way.
@@ -600,7 +602,15 @@ struct OfficeRenderer {
         for (id, p) in plan.placements {
             guard let session = s.sessions[id] else { continue }
             let spot = anchor(session, p)
-            all += personLabels(session, at: spot.point, standing: spot.standing)
+            var labels = personLabels(session, at: spot.point, standing: spot.standing)
+            // A team's lead stays in view: nothing else's labels cover them, and their tag goes first.
+            if case .room(_, lead: true) = p.place {
+                let foot = f.pt(spot.point)
+                let body = CGRect(x: foot.x - u * 0.3, y: foot.y - u * (spot.standing ? 1.02 : 0.9), width: u * 0.6, height: u * (spot.standing ? 1.02 : 0.9))
+                all.append(Label(text: Text(""), at: foot, fill: .clear, priority: -3, keepClear: body))
+                for i in labels.indices { labels[i].priority -= 3 }
+            }
+            all += labels
         }
         for room in plan.rooms {
             for (k, h) in room.ghosts.enumerated() {
@@ -622,8 +632,8 @@ struct OfficeRenderer {
         }
         let sizes = all.map { pen.measure($0.text, padding: $0.padding) }
         let boxes = zip(all, sizes).map { label, size in
-            OfficeLabels.Box(rect: CGRect(x: label.at.x - size.width / 2, y: label.above ? label.at.y - size.height : label.at.y - size.height / 2,
-                                          width: size.width, height: size.height),
+            OfficeLabels.Box(rect: label.keepClear ?? CGRect(x: label.at.x - size.width / 2, y: label.above ? label.at.y - size.height : label.at.y - size.height / 2,
+                                                             width: size.width, height: size.height),
                              priority: label.priority, optional: label.optional, prefersUp: label.prefersUp)
         }
         let placed = OfficeLabels.place(boxes)
@@ -638,10 +648,11 @@ struct OfficeRenderer {
         }
         // Least important first, so the most important end up on top.
         for i in all.indices.sorted(by: { (all[$0].priority, $0) > (all[$1].priority, $1) }) {
-            guard let rect = placed[i] else { continue }
+            guard let rect = placed[i], all[i].keepClear == nil else { continue }
             let label = all[i]
             pen.pill(label.text, in: rect, fill: label.fill, stroke: label.stroke, dash: label.dash)
-            if let color = label.tail { tail(CGPoint(x: rect.midX, y: rect.maxY), color) }
+            // The tail points at its owner only from its own spot; moved, the dotted line does that.
+            if let color = label.tail, rect == boxes[i].rect { tail(CGPoint(x: rect.midX, y: rect.maxY), color) }
         }
     }
 
@@ -671,16 +682,18 @@ struct OfficeRenderer {
             text = text + Text("  ✉︎ \(n)").font(small).foregroundColor(Theme.accent)
         }
         let open = s.open == session.sessionId || s.hover == .session(session.sessionId)
-        let tagHeight = pen.measure(text).height
-        var out = [Label(text: text, at: CGPoint(x: at.x, y: headTop), fill: pal.label, stroke: open ? Theme.accent : nil, priority: 1,
-                         leader: true)]
+        // Whoever needs you: what they're asking and their name in one amber label, so the two can
+        // never be pulled apart (and the request never looks like a neighbour's).
         if session.status == .waiting, let caption = Office.caption(session, now: s.now) {
             let lift = sin(t * 4) * u * 0.02
-            let bubble = Text("!  ").font(font.weight(.heavy)).foregroundColor(.white)
+            let label = Text("!  ").font(font.weight(.heavy)).foregroundColor(.white)
                 + Text(short(caption, compact ? 16 : 30)).font(small.weight(.semibold)).foregroundColor(.white)
-            out.append(Label(text: bubble, at: CGPoint(x: at.x, y: headTop - tagHeight - 7 + lift),
-                             fill: Theme.waiting, padding: 7, priority: 0, tail: Theme.waiting))
+                + Text("\n" + icon + title).font(font).foregroundColor(.white)
+            return [Label(text: label, at: CGPoint(x: at.x, y: headTop + lift), fill: Theme.waiting, padding: 7, priority: 0,
+                          tail: Theme.waiting, leader: true)]
         }
+        let out = [Label(text: text, at: CGPoint(x: at.x, y: headTop), fill: pal.label, stroke: open ? Theme.accent : nil, priority: 1,
+                         leader: true)]
         return out
     }
 

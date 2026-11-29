@@ -169,7 +169,8 @@ struct OfficePen {
 
     /// A pill with text in it, filling `rect`.
     func pill(_ text: Text, in rect: CGRect, fill: Color, stroke: Color? = nil, dash: [CGFloat] = []) {
-        let shape = Path(roundedRect: rect, cornerRadius: rect.height / 2)
+        // A capsule for one line; rounded corners for two.
+        let shape = Path(roundedRect: rect, cornerRadius: min(rect.height / 2, 11))
         var shadowed = ctx
         shadowed.addFilter(.shadow(color: .black.opacity(0.12), radius: 2, y: 1))
         shadowed.fill(shape, with: .color(fill))
