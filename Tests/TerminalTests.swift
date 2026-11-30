@@ -189,12 +189,27 @@ func terminalMCPTests() {
         expectEqual(obj(r2)["id"] as? String, "a")
         guard case .reply(let list) = step(#"{"id":2,"method":"tools/list"}"#) else { return expect(false) }
         let names = ((obj(list)["result"] as? [String: Any])?["tools"] as? [[String: Any]])?.compactMap { $0["name"] as? String }
-        expectEqual(names, ["terminal_run", "terminal_read"])
+        expectEqual(names, ["terminal_run", "terminal_read", "preview_open"])
         expectEqual(step(#"{"method":"notifications/initialized"}"#), .none)
         expectEqual(step(#"{"id":null,"method":"x"}"#), .none)
         expectEqual(step("junk"), .none)
         guard case .reply(let unknown) = step(#"{"id":3,"method":"resources/list"}"#) else { return expect(false) }
         expectEqual((obj(unknown)["error"] as? [String: Any])?["code"] as? Int, -32601)
+    }
+    test("MCP: preview_open goes to Deck with the path; one without a path is refused here") {
+        guard case let .forward(_, req) = step(#"{"id":4,"method":"tools/call","params":{"name":"preview_open","arguments":{"path":"out/chart.png"}}}"#) else { return expect(false) }
+        let r = obj(req)
+        expectEqual(r["op"] as? String, "preview")
+        expectEqual(r["path"] as? String, "out/chart.png")
+        expectEqual(r["token"] as? String, "tok")
+        for bad in [#"{"id":5,"method":"tools/call","params":{"name":"preview_open","arguments":{"path":"  "}}}"#,
+                    #"{"id":5,"method":"tools/call","params":{"name":"preview_open","arguments":{}}}"#] {
+            guard case .reply(let e) = step(bad) else { return expect(false) }
+            expectEqual((obj(e)["result"] as? [String: Any])?["isError"] as? Bool, true)
+        }
+        expect(TerminalMCP.allowedTools.contains(TerminalMCP.previewTool), "it only shows you a file: no prompt")
+        expectEqual(ToolStyle.symbol(TerminalMCP.previewTool), "eye")
+        expectEqual(ToolStyle.displayName(TerminalMCP.previewTool), "preview_open")
     }
     test("MCP: tool calls go to Deck with the session's token, waits capped") {
         guard case let .forward(id, req) = step(#"{"id":7,"method":"tools/call","params":{"name":"terminal_run","arguments":{"command":"railway login"},"_meta":{"claudecode/toolUseId":"toolu_1"}}}"#) else { return expect(false) }
@@ -242,6 +257,6 @@ func terminalMCPTests() {
         expectEqual((server?["env"] as? [String: String])?["DECK_TERMINAL_TOKEN"], "tok")
         let args = HeadlessCLI.arguments(HeadlessLaunch(sessionId: "11111111-2222-3333-4444-555555555555", mcpConfig: config,
                                                         allowedTools: TerminalMCP.allowedTools))!
-        expectEqual(Array(args.suffix(4)), ["--mcp-config", config, "--allowedTools", "mcp__deck__terminal_run,mcp__deck__terminal_read"])
+        expectEqual(Array(args.suffix(4)), ["--mcp-config", config, "--allowedTools", "mcp__deck__terminal_run,mcp__deck__terminal_read,mcp__deck__preview_open"])
     }
 }

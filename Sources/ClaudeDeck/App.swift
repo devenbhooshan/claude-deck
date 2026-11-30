@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Carbon.HIToolbox
 import SwiftUI
 import UserNotifications
@@ -199,11 +200,35 @@ struct SessionCommands: Commands {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
-    weak var store: SessionStore?
+    weak var store: SessionStore? {
+        didSet {
+            guard let store, let file = pendingPreview else { return }
+            pendingPreview = nil
+            MainActor.assumeIsolated { store.preview(file) }
+        }
+    }
+    /// A `claudedeck://preview` link that arrived (it may have launched Deck) before the window was up.
+    private var pendingPreview: URL?
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // claudedeck:// links, taken here rather than by SwiftUI so none opens a window of its own.
+        NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(openLink(_:reply:)),
+                                                     forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
+    }
+
+    /// `claudedeck://preview?path=/absolute/file.png`: shows a picture in Deck's viewer. Anything else is ignored.
+    @objc private func openLink(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
+        guard let text = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let link = URL(string: text),
+              let file = FileLinks.previewRequest(link) else { return }
+        MainActor.assumeIsolated {
+            if let store { store.preview(file) } else { pendingPreview = file }
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         DeckThemes.apply(Palette.theme.rawValue)
+        Thumbnails.videoFrame = Self.videoFrame
         UNUserNotificationCenter.current().delegate = self
         Notifications.registerCategories()
         // ⇧⌘Space from anywhere: bring Deck forward with the session switcher open.
@@ -218,6 +243,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         GlobalHotKey.register(keyCode: kVK_Delete, modifiers: cmdKey | optionKey) { [weak self] in
             MainActor.assumeIsolated { self?.store?.respondToNext(allow: false) }
         }
+    }
+
+    /// A video's frame half a second in (its first frame is often black), at most 900 points across.
+    private static func videoFrame(_ url: URL) -> NSImage? {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 900, height: 900)
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 1, preferredTimescale: 600)
+        guard let frame = try? generator.copyCGImage(at: CMTime(seconds: 0.5, preferredTimescale: 600), actualTime: nil) else { return nil }
+        return NSImage(cgImage: frame, size: NSSize(width: frame.width, height: frame.height))
     }
 
     /// Sessions Deck runs end when Deck quits: say so first, and offer them back next time.

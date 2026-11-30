@@ -13,5 +13,12 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAppleEventsUsageDescription</key><string>Claude Deck controls Ghostty to send messages to your Claude Code sessions and jump to their terminals.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>com.devenbhooshan.claudedeck.preview</string>
+            <key>CFBundleURLSchemes</key><array><string>claudedeck</string></array>
+        </dict>
+    </array>
 </dict>
 </plist>

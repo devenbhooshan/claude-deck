@@ -185,6 +185,8 @@ final class TerminalHub {
     @ObservationIgnored private var decisions: [UUID: CheckedContinuation<Bool, Never>] = [:]
     @ObservationIgnored private var listener: Int32 = -1
     @ObservationIgnored var onYourTurn: ((_ sessionId: String, _ command: String) -> Void)?
+    /// A session asked Deck's viewer to show you a file (`preview_open`).
+    @ObservationIgnored var onPreview: ((_ sessionId: String, _ file: URL) -> Void)?
 
     /// Deck's own folder for the shell's startup files and Claude's queued command.
     static let runDir: URL = {
@@ -313,6 +315,13 @@ final class TerminalHub {
                 return answer("There's no command with that number in this session's terminal.", error: true)
             }
             return answer(await report(id, in: t, wait: wait))
+        case "preview":
+            switch FileLinks.previewTarget(req["path"] as? String ?? "", cwd: run.cwd) {
+            case .failure(let refusal): return answer(refusal.message, error: true)
+            case .success(let file):
+                onPreview?(session.sessionId, file)
+                return answer("Showing \(file.lastPathComponent) to the user in Claude Deck.")
+            }
         default:
             return answer("Unknown request.", error: true)
         }

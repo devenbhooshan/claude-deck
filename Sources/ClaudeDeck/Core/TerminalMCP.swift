@@ -17,7 +17,15 @@ enum TerminalMCP {
                          "properties": ["id": ["type": "number", "description": "The command's number, from terminal_run."],
                                         "wait": ["type": "number"]],
                          "required": ["id"]]],
+        ["name": "preview_open",
+         "description": "Show the user a file in Claude Deck's viewer, inside Deck: an image, PDF, video (mp4, mov), web page or markdown file. Use it instead of `open` (which opens another app) whenever you want the user to look at a file you made or found, such as a screenshot, chart, report or recording. It opens at once if the user is looking at this session; otherwise the file waits in this conversation. It shows the file only; you get nothing back from it.",
+         "inputSchema": ["type": "object",
+                         "properties": ["path": ["type": "string", "description": "The file: an absolute path, ~/…, or relative to this session's folder."]],
+                         "required": ["path"]]],
     ]
+
+    /// The viewer tool, as Claude Code names it.
+    static let previewTool = "mcp__deck__preview_open"
 
     /// The longest a call waits before it returns: Claude Code allows longer, but a call that
     /// returns lets Claude tell the user what's happening.
@@ -66,6 +74,12 @@ enum TerminalMCP {
                 }
                 request["op"] = "read"
                 request["id"] = n
+            case "preview_open":
+                guard let path = args["path"] as? String, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    return .reply(toolResult(idData, text: "preview_open needs a file's path.", isError: true))
+                }
+                request["op"] = "preview"
+                request["path"] = path
             default:
                 return .reply(errorResponse(idData, code: -32602, message: "Unknown tool"))
             }
@@ -80,7 +94,7 @@ enum TerminalMCP {
     static func toolResult(_ id: Data, deckReply: Data?) -> Data {
         guard let deckReply, let obj = (try? JSONSerialization.jsonObject(with: deckReply)) as? [String: Any],
               let text = obj["text"] as? String else {
-            return toolResult(id, text: "Claude Deck didn't answer. Is it running? The terminal only works in sessions Deck runs.", isError: true)
+            return toolResult(id, text: "Claude Deck didn't answer. Is it running? Deck's tools only work in sessions Deck runs.", isError: true)
         }
         return toolResult(id, text: text, isError: obj["error"] as? Bool ?? false)
     }
@@ -115,8 +129,8 @@ enum TerminalMCP {
     }
 
     /// The tools Deck-run sessions may call without Claude Code asking: Deck's own card is the
-    /// one that asks you, for every command.
-    static let allowedTools = ["mcp__deck__terminal_run", "mcp__deck__terminal_read"]
+    /// one that asks you, for every command; the viewer only shows you a file and tells Claude nothing of it.
+    static let allowedTools = ["mcp__deck__terminal_run", "mcp__deck__terminal_read", previewTool]
 
     /// `--mcp-config` for a session: this server, the socket, and the session's token.
     static func config(binary: String, socket: String, token: String) -> String {

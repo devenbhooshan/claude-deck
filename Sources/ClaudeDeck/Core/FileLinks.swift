@@ -1,20 +1,53 @@
 import Foundation
 
-/// Files Deck can show itself (PDFs, images, web pages, markdown it edits), and finding them in what Claude wrote,
+/// Files Deck can show itself (PDFs, images, videos, web pages, markdown it edits), and finding them in what Claude wrote,
 /// so a path like `docs/report.pdf` or `~/Desktop/Screenshot 2026-10-21 at 9.57.47 AM.png` opens in Deck.
 enum FileLinks {
-    enum Kind: Equatable { case pdf, image, html, markdown }
+    enum Kind: Equatable { case pdf, image, video, html, markdown }
 
     private static let kinds: [String: Kind] = [
         "pdf": .pdf,
         "png": .image, "jpg": .image, "jpeg": .image, "gif": .image, "webp": .image,
         "heic": .image, "heif": .image, "tif": .image, "tiff": .image, "bmp": .image,
+        "mp4": .video, "mov": .video, "m4v": .video,
         // A web view draws SVG best.
         "svg": .html, "html": .html, "htm": .html,
         "md": .markdown, "markdown": .markdown,
     ]
 
     static func kind(of url: URL) -> Kind? { kinds[url.pathExtension.lowercased()] }
+
+    /// Files a reply shows as a thumbnail, and the only ones a `claudedeck://` link may open:
+    /// they are only drawn, never run (a web page's scripts could read the files beside it).
+    static func isPicture(_ url: URL) -> Bool { [.image, .pdf, .video].contains(kind(of: url)) }
+
+    /// The file a `claudedeck://preview?path=/absolute/file.png` link asks Deck to show, so a
+    /// session (in Deck or a terminal) can `open` one in Deck's viewer. Any app or web page can open
+    /// such a link, so only an absolute (or ~/) path to a picture that exists; nothing else.
+    static func previewRequest(_ link: URL,
+                               exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> URL? {
+        guard link.scheme?.lowercased() == "claudedeck", link.host?.lowercased() == "preview",
+              let path = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value,
+              let url = resolve(path, cwd: ""), isPicture(url), exists(url.path) else { return nil }
+        return url
+    }
+
+    /// The file a session's `preview_open` call asks to show, or why it can't be shown (for Claude).
+    static func previewTarget(_ path: String, cwd: String,
+                              exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) -> Result<URL, PreviewRefusal> {
+        let path = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty, let url = resolve(path, cwd: cwd) else { return .failure(.init("preview_open needs a file's path.")) }
+        guard kind(of: url) != nil else {
+            return .failure(.init("Deck's viewer shows images, PDFs, videos (mp4, mov), web pages and markdown, not .\(url.pathExtension) files."))
+        }
+        guard exists(url.path) else { return .failure(.init("There's no file at \(url.path).")) }
+        return .success(url)
+    }
+
+    struct PreviewRefusal: Error, Equatable {
+        let message: String
+        init(_ message: String) { self.message = message }
+    }
 
     /// The transcript link that opens `path` in the viewer.
     static func link(to path: String) -> URL {

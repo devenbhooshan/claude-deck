@@ -1,4 +1,5 @@
 import AppKit
+import AVKit
 import PDFKit
 import SwiftUI
 import WebKit
@@ -8,7 +9,7 @@ struct ViewedFile: Identifiable {
     var id: URL { url }
 }
 
-/// A PDF, image or web page Claude made or mentioned, shown as a sheet over the session.
+/// A PDF, image, video or web page Claude made or mentioned, shown as a sheet over the session.
 /// It reloads when the file changes, so a report Claude rewrites stays current.
 struct FileViewer: View {
     let url: URL
@@ -30,6 +31,7 @@ struct FileViewer: View {
                     switch FileLinks.kind(of: url) {
                     case .pdf: PDFFileView(url: url, version: version)
                     case .image: ImageFileView(url: url, version: version)
+                    case .video: VideoFileView(url: url, version: version)
                     case .html: WebFileView(url: url, version: version)
                     case .markdown, nil: ContentUnavailableView("Deck can't show this file", systemImage: "doc")
                     }
@@ -86,6 +88,7 @@ struct FileViewer: View {
         switch FileLinks.kind(of: url) {
         case .pdf: "doc.richtext"
         case .image: "photo"
+        case .video: "film"
         case .html, .markdown, nil: "globe"
         }
     }
@@ -235,6 +238,31 @@ private struct ImageFileView: View {
 
 /// Local web pages. Links to the web open in your browser; the page can only read files
 /// from its own folder.
+/// A video, with the system's playback controls. It starts paused, at the beginning.
+private struct VideoFileView: NSViewRepresentable {
+    let url: URL
+    let version: Int
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let v = AVPlayerView()
+        v.controlsStyle = .floating
+        v.showsFullScreenToggleButton = true
+        return v
+    }
+
+    func updateNSView(_ v: AVPlayerView, context: Context) {
+        guard context.coordinator.version != version else { return }
+        context.coordinator.version = version
+        v.player?.pause()
+        v.player = AVPlayer(url: url)
+    }
+
+    static func dismantleNSView(_ v: AVPlayerView, coordinator: Coordinator) { v.player?.pause() }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator { var version = -1 }
+}
+
 private struct WebFileView: NSViewRepresentable {
     let url: URL
     let version: Int

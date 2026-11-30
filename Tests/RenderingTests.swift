@@ -114,6 +114,90 @@ func rendererTests() {
         let height = draw(r.render(content([.item(item(.assistant(reply)))]))).size.height
         expect(height < 700, "laid out \(height)pt tall")
     }
+    test("thumbnails: an image, a PDF's first page, a video's frame with a play mark; read once per version") {
+        let box = Sandbox(); defer { box.cleanup() }
+        let saved = Thumbnails.videoFrame
+        defer { Thumbnails.videoFrame = saved }
+        let png = box.root.appendingPathComponent("a.png")
+        try pngData(width: 40, height: 20).write(to: png)
+        let image = Thumbnails.image(for: png)
+        expectEqual(image?.size, NSSize(width: 40, height: 20))
+        expect(Thumbnails.image(for: png) === image, "cached while the file is unchanged")
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: png.path)
+        expect(Thumbnails.image(for: png) !== image, "read again once it changes")
+        expect(Thumbnails.image(for: box.root.appendingPathComponent("missing.png")) == nil)
+        expect(Thumbnails.image(for: box.write("junk.png", "not an image")) == nil)
+
+        let pdf = box.root.appendingPathComponent("r.pdf")
+        let data = NSMutableData()
+        var page = CGRect(x: 0, y: 0, width: 200, height: 100)
+        let ctx = CGContext(consumer: CGDataConsumer(data: data)!, mediaBox: &page, nil)!
+        ctx.beginPDFPage(nil); ctx.setFillColor(.black); ctx.fill(CGRect(x: 10, y: 10, width: 50, height: 50)); ctx.endPDFPage(); ctx.closePDF()
+        try (data as Data).write(to: pdf)
+        expect((Thumbnails.image(for: pdf)?.size.width ?? 0) > 0, "a PDF's first page")
+        expect(Thumbnails.image(for: box.write("bad.pdf", "%PDF nope")) == nil)
+
+        let video = box.write("walk.mp4", "frames")
+        expect(Thumbnails.image(for: video) == nil, "no frame reader: no thumbnail")
+        Thumbnails.videoFrame = { _ in NSImage(data: pngData(width: 300, height: 200)) }
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(5)], ofItemAtPath: video.path)
+        let frame = Thumbnails.image(for: video)!
+        expectEqual(frame.size, NSSize(width: 300, height: 200))
+        // The play mark is drawn: the middle is no longer the frame's own colour.
+        func centre(_ image: NSImage) -> NSColor? {
+            let rep = NSBitmapImageRep(cgImage: image.cgImage(forProposedRect: nil, context: nil, hints: nil)!)
+            return rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)
+        }
+        expect(centre(frame) != centre(NSImage(data: pngData(width: 300, height: 200))!))
+    }
+    test("pictures a reply mentions by path show as thumbnails under the paragraph, each once, at most four") {
+        let box = Sandbox(); defer { box.cleanup() }
+        let saved = Thumbnails.videoFrame
+        defer { Thumbnails.videoFrame = saved }
+        Thumbnails.videoFrame = { _ in NSImage(data: pngData(width: 60, height: 40)) }
+        for name in ["one.png", "two.png", "three.png", "four.png", "five.png"] { try pngData().write(to: box.root.appendingPathComponent(name)) }
+        box.write("walk.mp4", "frames")
+        box.write("fake.png", "not an image")
+        box.write("page.html", "<p>hi</p>")
+        let rr = TranscriptRenderer(width: 700, cwd: box.root.path, expanded: [])
+        func thumbs(_ md: String) -> [String] {
+            let out = rr.render(content([.item(item(.assistant(md)))]))
+            var paths: [String] = []
+            out.enumerateAttribute(.attachment, in: NSRange(location: 0, length: out.length)) { v, range, _ in
+                guard v != nil, let link = out.attribute(.link, at: range.location, effectiveRange: nil) as? URL else { return }
+                paths.append(URLComponents(url: link, resolvingAgainstBaseURL: false)!.queryItems!.first!.value!)
+            }
+            return paths.map { ($0 as NSString).lastPathComponent }
+        }
+        expectEqual(thumbs("Saved the shot to `\(box.root.path)/one.png`."), ["one.png"])
+        expectEqual(thumbs("Recorded walk.mp4 and wrote page.html."), ["walk.mp4"])
+        expectEqual(thumbs("See one.png and two.png.\n\nAgain: one.png, and fake.png, three.png."), ["one.png", "two.png", "three.png"])
+        expectEqual(thumbs("- one.png\n- two.png\n- three.png\n- four.png\n- five.png"), ["one.png", "two.png", "three.png", "four.png"])
+        expectEqual(thumbs("No files here, nor missing.png."), [])
+    }
+    test("preview_open's card shows the file it showed you") {
+        let box = Sandbox(); defer { box.cleanup() }
+        try pngData().write(to: box.root.appendingPathComponent("chart.png"))
+        let rr = TranscriptRenderer(width: 700, cwd: box.root.path, expanded: [])
+        func card(_ path: String, name: String = TerminalMCP.previewTool) -> NSAttributedString {
+            rr.render(content([.tools([ToolCall(id: "p1", name: name, summary: path)])]))
+        }
+        let shown = card("chart.png")
+        expect(shown.containsAttachments(in: NSRange(location: 0, length: shown.length)))
+        var links: [URL] = []
+        shown.enumerateAttribute(.attachment, in: NSRange(location: 0, length: shown.length)) { v, range, _ in
+            if v != nil, let link = shown.attribute(.link, at: range.location, effectiveRange: nil) as? URL { links.append(link) }
+        }
+        expect(links.contains(FileLinks.link(to: box.root.appendingPathComponent("chart.png").path)), "\(links)")
+        // Icons are attachments too: compare with a card that has no picture.
+        func count(_ s: NSAttributedString) -> Int {
+            var n = 0
+            s.enumerateAttribute(.attachment, in: NSRange(location: 0, length: s.length)) { v, _, _ in if v != nil { n += 1 } }
+            return n
+        }
+        expectEqual(count(shown), count(card("gone.png")) + 1)
+        expectEqual(count(card("chart.png", name: "Read")), count(card("gone.png")))
+    }
     test("images in replies: local ones are thumbnails that open full size") {
         let box = Sandbox(); defer { box.cleanup() }
         try pngData().write(to: box.root.appendingPathComponent("shot one.png"))

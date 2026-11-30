@@ -10,6 +10,45 @@ func fileLinkTests() {
         expectEqual(FileLinks.kind(of: URL(fileURLWithPath: "/a/run.sh")), nil)
         expectEqual(FileLinks.kind(of: URL(fileURLWithPath: "/a/PLAN.md")), .markdown)
     }
+    test("videos are shown too; pictures are images, PDFs and videos") {
+        expectEqual(FileLinks.kind(of: URL(fileURLWithPath: "/a/walk.MP4")), .video)
+        expectEqual(FileLinks.kind(of: URL(fileURLWithPath: "/a/clip.mov")), .video)
+        expectEqual(FileLinks.find(in: "Recorded /r/office-walk.mp4.", cwd: "", exists: { _ in true }).map(\.1.path), ["/r/office-walk.mp4"])
+        for (path, picture) in [("/a/x.png", true), ("/a/x.pdf", true), ("/a/x.m4v", true), ("/a/x.html", false),
+                                ("/a/x.svg", false), ("/a/x.md", false), ("/a/x.sh", false)] {
+            expect(FileLinks.isPicture(URL(fileURLWithPath: path)) == picture, path)
+        }
+    }
+    test("claudedeck://preview links: an absolute path to a picture that exists, nothing else") {
+        let files: Set<String> = ["/r/shot one.png", "/r/report.pdf", "/r/page.html", "\(home)/walk.mp4"]
+        func open(_ s: String) -> String? { FileLinks.previewRequest(URL(string: s)!, exists: files.contains)?.path }
+        expectEqual(open("claudedeck://preview?path=/r/shot%20one.png"), "/r/shot one.png")
+        expectEqual(open("ClaudeDeck://Preview?path=/r/report.pdf"), "/r/report.pdf")
+        expectEqual(open("claudedeck://preview?path=~/walk.mp4"), "\(home)/walk.mp4")
+        for bad in ["claudedeck://preview?path=/r/page.html", "claudedeck://preview?path=/r/missing.png",
+                    "claudedeck://preview?path=shot.png", "claudedeck://preview", "claudedeck://open?path=/r/report.pdf",
+                    "deck://preview?path=/r/report.pdf", "https://preview?path=/r/report.pdf"] {
+            expect(open(bad) == nil, bad)
+        }
+        expect(FileLinks.previewRequest(URL(string: "claudedeck://preview?path=/nonexistent/x.png")!) == nil, "checks the disk by default")
+    }
+    test("preview_open: the file to show, or why not, in words for Claude") {
+        let files: Set<String> = ["/p/out/chart.png", "/p/notes.md", "/tmp/a.pdf"]
+        func target(_ path: String, cwd: String = "/p") -> Result<URL, FileLinks.PreviewRefusal> {
+            FileLinks.previewTarget(path, cwd: cwd, exists: files.contains)
+        }
+        expectEqual(try? target(" out/chart.png\n").get().path, "/p/out/chart.png")
+        expectEqual(try? target("notes.md").get().path, "/p/notes.md")
+        expectEqual(try? target("/tmp/a.pdf", cwd: "").get().path, "/tmp/a.pdf")
+        func refusal(_ r: Result<URL, FileLinks.PreviewRefusal>) -> String? {
+            if case .failure(let e) = r { return e.message }; return nil
+        }
+        expectEqual(refusal(target("")), "preview_open needs a file's path.")
+        expectEqual(refusal(target("chart.png", cwd: "")), "preview_open needs a file's path.")
+        expect(refusal(target("run.sh"))?.contains("not .sh files") == true)
+        expectEqual(refusal(target("gone.png")), "There's no file at /p/gone.png.")
+        expect(refusal(FileLinks.previewTarget("/nonexistent/x.png", cwd: "")) != nil, "checks the disk by default")
+    }
     test("paths found in text, resolved, only if the file exists") {
         let files: Set<String> = ["/p/docs/report.pdf", "/p/out.png", "\(home)/Desktop/Screenshot 2026-10-21 at 9.57.47 AM.png",
                                   "/tmp/page.html", "/p/a.pdf"]

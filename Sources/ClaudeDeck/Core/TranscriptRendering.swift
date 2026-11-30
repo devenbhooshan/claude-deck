@@ -12,6 +12,7 @@ enum ToolStyle {
         case "Agent", "Task": "person.2"
         case "Skill": "wand.and.stars"
         case "TodoWrite": "checklist"
+        case TerminalMCP.previewTool: "eye"
         default: name.hasPrefix("mcp__") ? "puzzlepiece.extension" : "wrench.and.screwdriver"
         }
     }
@@ -653,6 +654,8 @@ struct TranscriptRenderer {
         var quotes: [NSTextBlock] = []
         // The open top-level quote's text, copied by the link at its end.
         var quoted: [String] = []
+        // Pictures this reply mentions by path, shown under the paragraph that first does.
+        var shown = Set<String>()
         for (i, block) in Markdown.parse(text).enumerated() {
             let first = i == 0
             if block.quoteDepth == 0, let outer = quotes.first {
@@ -712,6 +715,15 @@ struct TranscriptRenderer {
                 }
                 out.append(inline)
                 out.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: style]))
+                let thumbs = paragraph { s in
+                    s.headIndent = textIndent
+                    s.firstLineHeadIndent = textIndent
+                    s.paragraphSpacingBefore = 6
+                    s.textBlocks = quotes
+                }
+                if let row = mentioned(String(p.characters), shown: &shown, style: thumbs, available: width - textIndent - 30) {
+                    out.append(row)
+                }
             case .code(let code) where quotes.isEmpty && Handoff.isCard(info: block.info):
                 // No ✦ above a reply that opens with a card: the card's header says what it is, and a
                 // ✦ on a line of its own read as an empty message.
@@ -1023,6 +1035,20 @@ struct TranscriptRenderer {
             if let policy = c.policyAllowed[call.id] {
                 out.append(policyNote(policy, in: card))
             }
+            // What a session showed you with Deck's viewer, there to click again.
+            if call.name == TerminalMCP.previewTool, let file = FileLinks.resolve(call.summary, cwd: cwd),
+               let thumb = Self.thumbnail(file, cwd: cwd, width: min(320, inner - 22), height: 200) {
+                let style = paragraph { s in
+                    s.textBlocks = [card]
+                    s.headIndent = 22
+                    s.firstLineHeadIndent = 22
+                    s.paragraphSpacing = 4
+                }
+                let row = NSMutableAttributedString(attributedString: thumb)
+                row.append(NSAttributedString(string: "\n"))
+                row.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: row.length))
+                out.append(row)
+            }
 
             if expanded.contains(call.id) {
                 let detailStyle = paragraph { s in
@@ -1168,26 +1194,40 @@ struct TranscriptRenderer {
         return out
     }
 
-    /// Images already read, by path and modification date (replies are re-rendered often).
-    nonisolated(unsafe) private static var images: [String: (date: Date, image: NSImage)] = [:]
-
-    /// A local image as a rounded thumbnail that opens it full size in Deck, or nil.
-    static func thumbnail(_ src: URL, cwd: String, width: CGFloat) -> NSAttributedString? {
+    /// A local image (or PDF, or video) as a rounded thumbnail that opens it full size in Deck, or nil.
+    static func thumbnail(_ src: URL, cwd: String, width: CGFloat, height: CGFloat = 300) -> NSAttributedString? {
         // A relative or file: address (its path, decoded); never a web or data: one.
         let path = src.scheme == nil || src.isFileURL ? src.path : ""
-        guard !path.isEmpty, let file = FileLinks.resolve(path, cwd: cwd),
-              let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return nil }
-        if images[file.path]?.date != date {
-            guard let image = NSImage(contentsOf: file) else { return nil }
-            images[file.path] = (date, image)
-        }
+        guard !path.isEmpty, let file = FileLinks.resolve(path, cwd: cwd), let image = Thumbnails.image(for: file) else { return nil }
         let att = NSTextAttachment()
-        att.image = rounded(images[file.path]!.image, fitting: NSSize(width: width, height: 300))
+        att.image = rounded(image, fitting: NSSize(width: width, height: height))
         att.bounds = NSRect(origin: .zero, size: att.image!.size)
         let thumb = NSMutableAttributedString(attachment: att)
-        thumb.addAttributes([.link: FileLinks.link(to: file.path), .toolTip: "Click to view \(file.lastPathComponent) full size"],
+        thumb.addAttributes([.link: FileLinks.link(to: file.path), .toolTip: "Click to view \(file.lastPathComponent) in Deck"],
                             range: NSRange(location: 0, length: thumb.length))
         return thumb
+    }
+
+    /// At most this many thumbnails of mentioned files in one reply.
+    static let mentionedLimit = 4
+
+    /// Thumbnails of the pictures (images, PDFs, videos) `text` mentions by path, in a row of their own,
+    /// skipping those already in `shown` (and adding to it). Nil when there are none.
+    func mentioned(_ text: String, shown: inout Set<String>, style: NSParagraphStyle, available: CGFloat) -> NSAttributedString? {
+        let row = NSMutableAttributedString()
+        let files = FileLinks.find(in: text, cwd: cwd).map(\.1).filter(FileLinks.isPicture)
+        let one = files.count == 1
+        for file in files where shown.count < Self.mentionedLimit && !shown.contains(file.path) {
+            guard let thumb = Self.thumbnail(file, cwd: cwd, width: one ? min(420, available) : min(200, available),
+                                             height: one ? 260 : 150) else { continue }
+            shown.insert(file.path)
+            if row.length > 0 { row.append(NSAttributedString(string: " ")) }
+            row.append(thumb)
+        }
+        guard row.length > 0 else { return nil }
+        row.append(NSAttributedString(string: "\n"))
+        row.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: row.length))
+        return row
     }
 
     /// The row at the top that loads earlier history when clicked.

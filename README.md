@@ -27,7 +27,7 @@ any app, reply without switching windows, and leave Claude working on a schedule
   even with Deck closed. When one finishes, a pop-up waits for you, and you can reply to the run.
 - **Set the rules once.** Policies are checked before every tool call in every session, and Deck
   can suggest new ones from your own history.
-- **Stay in the app.** PDFs, images, web pages and a markdown editor open right in Deck. Search all
+- **Stay in the app.** PDFs, images, videos, web pages and a markdown editor open right in Deck. Search all
   your sessions, get a standup digest, and hand a session to your phone with Remote Control.
 
 ## Why Claude Deck
@@ -111,10 +111,15 @@ Opening a session from the floating dock or a reply notification takes you to th
 
 ## Links and files
 
-Web addresses in the chat are clickable and open in your browser. Paths to PDFs, images and HTML
+Web addresses in the chat are clickable and open in your browser. Paths to PDFs, images, videos (mp4, mov) and HTML
 pages that Claude writes or mentions (`docs/report.pdf`, `~/Desktop/Screenshot … .png`) open in
 a viewer over the session, which reloads when the file changes. Reload with ⌘R, close with Esc, or open the file
 in Finder or its usual app from the toolbar. Links inside a page open in your browser. Click an image you shared to see it full size in the same viewer.
+Images, PDFs and videos a reply mentions by path also show as thumbnails under the paragraph (up to four per reply);
+click one to open it in the viewer. Sessions Deck runs have a `preview_open` tool that shows you a file in the viewer
+on purpose, instead of `open`: it opens at once if you're looking at that session, and otherwise waits as a thumbnail
+in its conversation. Any session (a terminal one too) can run `open "claudedeck://preview?path=/absolute/file.png"`.
+Such a link opens only images, PDFs and videos that exist, because any app or web page can open one.
 
 ## Markdown editor
 

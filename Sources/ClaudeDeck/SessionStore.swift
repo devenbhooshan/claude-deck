@@ -1015,6 +1015,12 @@ final class SessionStore {
         if let id = SessionNav.nextWaiting(live, after: selectedId, unread: { self.unread($0) }) { selectedId = id }
     }
 
+    /// Shows a file in Deck's viewer, in front (a `claudedeck://preview` link).
+    func preview(_ file: URL) {
+        bringToFront()
+        viewing = ViewedFile(url: file)
+    }
+
     func bringToFront(switcher: Bool = false) {
         openMainWindow?()
         NSApp.activate(ignoringOtherApps: true)
@@ -1146,6 +1152,17 @@ final class SessionStore {
         TerminalHub.shared.onYourTurn = { [weak self] sessionId, command in
             HUD.show("Your turn in the terminal", detail: "\(command) is waiting for you", symbol: "hand.point.down.fill", tint: Theme.waiting)
             if self?.selectedId != sessionId { NSSound(named: "Ping")?.play() }
+        }
+        TerminalHub.shared.onPreview = { [weak self] sessionId, file in
+            guard let self else { return }
+            // On screen: open it, as `open` would. Elsewhere it waits, as a thumbnail in that conversation.
+            if selectedId == sessionId && NSApp.isActive {
+                viewing = ViewedFile(url: file)
+            } else {
+                let name = session(sessionId)?.displayTitle ?? "A session"
+                HUD.show("\(name) is showing you \(file.lastPathComponent)", detail: "It's in that conversation",
+                         symbol: "eye", tint: Theme.accent)
+            }
         }
         deckRuns.onChange = { [weak self] in self?.scheduleRefresh() }
         deckRuns.onExited = { [weak self] in
