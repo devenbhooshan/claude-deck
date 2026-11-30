@@ -49,7 +49,7 @@ struct TranscriptView: View {
             cwd: cwd, status: status,
             openToolId: status == .busy || status == .waiting ? openTool?.id : nil,
             loaded: model.loaded, focus: model.focusText, hasEarlier: model.hasEarlier,
-            live: live, policyAllowed: policyAllowed),
+            live: live, policyAllowed: policyAllowed, queuedImages: model.queuedImages),
                            placeKey: placeKey, onReachTop: { model.loadEarlier() }, onRemoveQueued: onRemoveQueued)
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
             .safeAreaInset(edge: .bottom, spacing: 0) {

@@ -34,7 +34,7 @@ func toolStyleTests() {
         expect(a.signature.hasPrefix("0||false||0|"))
         let call = ToolCall(id: "t", name: "Bash", summary: "ls")
         let b = content([.tools([call, call])], openToolId: "t")
-        expect(b.signature.contains("|2|") && b.signature.hasSuffix("t|true||0|-1|0"))
+        expect(b.signature.contains("|2|") && b.signature.hasSuffix("t|true||0|-1|0|0"))
         expect(content([.item(item(.assistant("x"), "i"))]).signature != a.signature)
     }
 }
@@ -113,6 +113,24 @@ func rendererTests() {
         let reply = "> \(long)\n> > \(long)\n\n- \(long)\n  - [ ] \(long)\n\n---\n\n| A | B |\n|---|---|\n| \(long) | x |"
         let height = draw(r.render(content([.item(item(.assistant(reply)))]))).size.height
         expect(height < 700, "laid out \(height)pt tall")
+    }
+    test("a queued message shows the pictures you attached to it") {
+        let shot = NSImage(data: pngData(width: 30, height: 20))!, other = NSImage(data: pngData())!
+        var c = content([], queued: ["we should check this", "check this too\n/tmp/notes.heic", "plain", ""], status: .busy)
+        c.queuedImages = ["we should check this": [shot], "check": [shot], "check this too": [shot, other], "": [other]]
+        expect(c.images(forQueued: " we should check this\n") == [shot], "by its text")
+        expect(c.images(forQueued: "check this too\n/tmp/notes.heic") == [shot, other], "with paths Deck added after it; the longest match")
+        expect(c.images(forQueued: "plain").isEmpty, "an image-only key never matches other text")
+        expect(c.images(forQueued: "") == [other], "image-only")
+        func pictures(_ c: TranscriptContent) -> Int {
+            let out = r.render(c)
+            var n = 0
+            out.enumerateAttribute(.attachment, in: NSRange(location: 0, length: out.length)) { v, _, _ in if v != nil { n += 1 } }
+            return n
+        }
+        expectEqual(pictures(c), 4)
+        expectEqual(pictures(content([], queued: ["we should check this"], status: .busy)), 0)
+        expect(c.signature != content([], queued: c.queued, status: .busy).signature, "pictures arriving re-render it")
     }
     test("thumbnails: an image, a PDF's first page, a video's frame with a play mark; read once per version") {
         let box = Sandbox(); defer { box.cleanup() }

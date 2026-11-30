@@ -44,11 +44,22 @@ struct TranscriptContent {
     var live: String? = nil
     /// Tool calls one of Deck's policies allowed without asking: call id → the policy's name.
     var policyAllowed: [String: String] = [:]
+    /// The pictures you attached to messages you sent, by the message's text: a queued message
+    /// is only text (Claude Code's queue and Deck's), so its bubble finds them here.
+    var queuedImages: [String: [NSImage]] = [:]
+
+    /// The pictures attached to queued message `text`: by its text, or by how it starts (a session Deck
+    /// runs adds the paths of files it couldn't attach after your text).
+    func images(forQueued text: String) -> [NSImage] {
+        let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let exact = queuedImages[key] { return exact }
+        return queuedImages.filter { !$0.key.isEmpty && key.hasPrefix($0.key) }.max { $0.key.count < $1.key.count }?.value ?? []
+    }
 
     /// Cheap fingerprint so the text is only rebuilt when something visible changed.
     var signature: String {
         "\(blocks.count)|\(blocks.first?.id ?? "")|\(hasEarlier)|\(blocks.last?.id ?? "")|\(lastToolCount)|\(results.count)|\(queued.joined(separator: "\u{1}"))|"
-            + "\(outgoing.map { "\($0.id)\($0.delivered)" }.joined())|\(status)|\(openToolId ?? "")|\(loaded)|\(focus ?? "")|\(sentHandoffs.count)|\(live?.count ?? -1)|\(policyAllowed.count)"
+            + "\(outgoing.map { "\($0.id)\($0.delivered)" }.joined())|\(status)|\(openToolId ?? "")|\(loaded)|\(focus ?? "")|\(sentHandoffs.count)|\(live?.count ?? -1)|\(policyAllowed.count)|\(queuedImages.count)"
     }
 
     private var lastToolCount: Int {
@@ -486,7 +497,7 @@ struct TranscriptRenderer {
         if let live = c.live { out.append(assistant(live)) }
         for (i, q) in c.queued.enumerated() {
             // Only while Claude is working: at a dialog, ↑ would move the highlighted option.
-            out.append(bubble(q, images: [], caption: "Queued until Claude finishes its current step", dashed: true,
+            out.append(bubble(q, images: c.images(forQueued: q), caption: "Queued until Claude finishes its current step", dashed: true,
                               remove: c.status == .busy ? Self.queuedLink(i) : nil))
         }
         for o in c.outgoing {

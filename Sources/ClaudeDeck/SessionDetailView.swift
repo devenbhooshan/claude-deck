@@ -86,6 +86,20 @@ final class TranscriptModel {
     /// When the current turn started: your send, else when Claude started. One timer for the whole turn.
     private(set) var turnStart: Date?
 
+    /// Thumbnails of the pictures attached to messages you sent, by the message's text, for their
+    /// queued bubbles (a queued message is only text). The latest few.
+    private(set) var queuedImages: [String: [NSImage]] = [:]
+    private var queuedImageOrder: [String] = []
+
+    func rememberImages(_ images: [NSImage], for text: String) {
+        guard !images.isEmpty else { return }
+        let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        queuedImageOrder.removeAll { $0 == key }
+        queuedImageOrder.append(key)
+        queuedImages[key] = images
+        while queuedImageOrder.count > 20 { queuedImages[queuedImageOrder.removeFirst()] = nil }
+    }
+
     /// `whileBusy`: Claude is already working, so the message just queues; the current turn goes on.
     func addOutgoing(text: String, images: [NSImage], whileBusy: Bool = false, timeout: TimeInterval = 20) -> UUID {
         let o = OutgoingMessage(text: text, images: images, timeout: timeout)

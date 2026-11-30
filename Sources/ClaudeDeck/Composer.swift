@@ -142,6 +142,8 @@ struct Composer: View {
         let thumbs = images.compactMap { (try? Data(contentsOf: $0.url)).flatMap { TranscriptParser.thumbnail($0) } }
         // What you send a session Deck runs while Claude works shows as queued until Claude reads it.
         let held = session.isDeckRun && session.status == .busy
+        // Queued, a message is only its text: its pictures are kept here for the queued bubble.
+        if held || session.status == .busy { model.rememberImages(thumbs, for: message) }
         let outgoingId: UUID? = held ? nil : model.addOutgoing(text: message, images: thumbs, whileBusy: session.status == .busy)
         draft = ""
         attachments = []
