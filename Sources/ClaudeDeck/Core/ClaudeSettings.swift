@@ -55,6 +55,20 @@ enum ClaudeSettings {
     }
 }
 
+/// Claude Code's global config, ~/.claude.json (next to ~/.claude), read only.
+enum ClaudeGlobalConfig {
+    static var url: URL { ClaudePaths.home.deletingLastPathComponent().appendingPathComponent(".claude.json") }
+
+    /// Claude in Chrome's "Enabled by default" (`claudeInChromeDefaultEnabled`). Terminal sessions
+    /// connect Chrome when it's on; `claude -p` never reads it (only `--chrome` or
+    /// `CLAUDE_CODE_ENABLE_CFC=1`), so Deck passes `--chrome` to the sessions it runs when this is true.
+    static var chromeByDefault: Bool {
+        guard let data = try? Data(contentsOf: url),
+              let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return config["claudeInChromeDefaultEnabled"] as? Bool ?? false
+    }
+}
+
 /// Deck's policy checker as a `PreToolUse` hook, so it runs before every tool call in every session.
 enum PolicyHook {
     static var isInstalled: Bool { ClaudeSettings.contains(Policies.checkerName) }

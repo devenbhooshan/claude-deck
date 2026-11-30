@@ -600,6 +600,20 @@ func permissionModeTests() {
         expectEqual(Array(HeadlessCLI.arguments(HeadlessLaunch(sessionId: id1, mode: .ask))!.suffix(2)), ["--permission-mode", "default"])
         expect(!HeadlessCLI.arguments(HeadlessLaunch(sessionId: id1))!.contains("--permission-mode"))
     }
+    test("Claude in Chrome: --chrome when Claude Code's \"Enabled by default\" is on, which -p ignores") {
+        let box = Sandbox(); defer { box.cleanup() }
+        expect(!HeadlessCLI.arguments(HeadlessLaunch(sessionId: id1))!.contains("--chrome"))
+        expectEqual(HeadlessCLI.arguments(HeadlessLaunch(sessionId: id1, resume: true, chrome: true))!.last, "--chrome")
+        expect(!ClaudeGlobalConfig.chromeByDefault) // no ~/.claude.json
+        box.write(".claude.json", "not json")
+        expect(!ClaudeGlobalConfig.chromeByDefault)
+        box.write(".claude.json", #"{"claudeInChromeDefaultEnabled":"yes"}"#)
+        expect(!ClaudeGlobalConfig.chromeByDefault)
+        box.write(".claude.json", #"{"claudeInChromeDefaultEnabled":false}"#)
+        expect(!ClaudeGlobalConfig.chromeByDefault)
+        box.write(".claude.json", #"{"numStartups":3,"claudeInChromeDefaultEnabled":true}"#)
+        expect(ClaudeGlobalConfig.chromeByDefault)
+    }
     test("the mode Claude Code reports, and switching it") {
         expectEqual(ev(["type": "system", "subtype": "init", "session_id": id1, "permissionMode": "auto"]), .started(sessionId: id1, mode: "auto"))
         expectEqual(ev(["type": "system", "subtype": "status", "permissionMode": "plan"]), .mode("plan"))

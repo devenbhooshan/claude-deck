@@ -254,6 +254,8 @@ final class DeckRunHost {
             launch.mcpConfig = TerminalMCP.config(binary: binary, socket: TerminalHub.socketPath, token: token)
             launch.allowedTools = TerminalMCP.allowedTools
         }
+        // Claude in Chrome, as in your terminal sessions: `-p` ignores "Enabled by default" itself.
+        launch.chrome = ClaudeGlobalConfig.chromeByDefault
         guard let args = HeadlessCLI.arguments(launch) else { throw Failure(message: "That isn't a valid session id.") }
         let started = DeckRuns.all().first { $0.sessionId == launch.sessionId }?.startedAt ?? Date()
         let name = launch.name.trimmingCharacters(in: .whitespaces)

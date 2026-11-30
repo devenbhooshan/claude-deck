@@ -64,6 +64,9 @@ struct HeadlessLaunch: Equatable {
     var mcpConfig: String? = nil
     /// Tools Claude Code runs without asking: only Deck's terminal tools, whose own card asks.
     var allowedTools: [String] = []
+    /// Connect Claude in Chrome (`--chrome`). Claude Code ignores its "Enabled by default" setting
+    /// in `-p` sessions, so Deck passes it when that setting is on (`ClaudeGlobalConfig`).
+    var chrome = false
 }
 
 enum HeadlessCLI {
@@ -87,6 +90,7 @@ enum HeadlessCLI {
         if let mode = launch.mode { args += ["--permission-mode", mode.rawValue] }
         if let config = launch.mcpConfig { args += ["--mcp-config", config] }
         if !launch.allowedTools.isEmpty { args += ["--allowedTools", launch.allowedTools.joined(separator: ",")] }
+        if launch.chrome { args.append("--chrome") }
         return args
     }
 }
