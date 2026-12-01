@@ -73,51 +73,44 @@ struct PRStateBadge: View {
 
 // MARK: - Session header
 
-/// Above a session: what it's working on (ticket, PR with its status), and the
-/// Conversation / Activity switch.
+/// Above a session: what it's working on (task, ticket, PR with its status, checks), and the
+/// Conversation / Activity switch. The chips that fit are shown whole, in that order (the last
+/// may lose some of its title); the rest go into a "+N" menu. The label and the switch keep
+/// their own width: squeezed with the chips, every chip lost its text and the tabs went blank.
 struct SessionWorkBar: View {
     @Environment(SessionStore.self) private var store
     @Environment(ActivityStore.self) private var activity
     let session: Session
+    /// Each chip's own width, measured from a hidden copy, by chip id.
+    @State private var widths: [String: CGFloat] = [:]
+    /// The room between the label and the switch.
+    @State private var room: CGFloat = 0
+
+    private static let spacing: CGFloat = 8
+    /// Kept free for the "+N" menu when chips don't all fit.
+    private static let overflowWidth: CGFloat = 40
 
     var body: some View {
         @Bindable var store = store
-        let work = activity.current(for: session.sessionId)
-        let task = activity.task(for: session.sessionId)
+        let chips = self.chips
         let count = activity.events(for: session.sessionId).count
-        HStack(spacing: 8) {
-            if work != nil || task != nil {
+        HStack(spacing: Self.spacing) {
+            if activity.current(for: session.sessionId) != nil || activity.task(for: session.sessionId) != nil {
                 Text("Working on")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
+                    .fixedSize()
             }
-            if let task {
-                HStack(spacing: 5) {
-                    Image(systemName: "sparkles").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
-                    Text(task).font(.caption.weight(.semibold)).lineLimit(1)
-                }
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(Capsule().fill(Theme.accent.opacity(0.1)))
-                .help("Named by Claude Haiku from your latest messages")
-            }
-            if let work {
-                if let ticket = work.ticket {
-                    WorkChip(symbol: "ticket", tint: Theme.waiting, ref: ticket,
-                             title: work.ticketTitle ?? ticketTitle(ticket), url: ticketURL(ticket), state: nil)
-                }
-                if let pr = work.pr {
-                    WorkChip(symbol: "arrow.triangle.pull", tint: Theme.success, ref: pr.ref ?? "",
-                             title: activity.title(for: pr), url: activity.url(for: pr), state: activity.pr(for: pr)?.state)
-                        .onAppear { activity.appeared([pr]) }
-                }
-            }
-            CIChip(session: session)
-            Spacer(minLength: 8)
+            chipRow(chips)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
+                .background(alignment: .leading) { measure(chips) }
             DeckTabs(items: [
                 .init(value: DetailTab.conversation, title: "Conversation", help: "The conversation (⌥⌘A)"),
                 .init(value: DetailTab.activity, title: "Activity", count: count,
                       help: "What this session did with PRs, tickets and screenshots (⌥⌘A)"),
             ], selection: $store.detailTab)
+            .fixedSize()
         }
         .padding(.horizontal, 16)
         .frame(height: 40)
@@ -127,6 +120,82 @@ struct SessionWorkBar: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
+    private func chipRow(_ chips: [BarChip]) -> some View {
+        let ideal = chips.map { widths[$0.id] ?? 0 }
+        let fit = WorkBarFit.fit(ideal: ideal, minimum: zip(chips, ideal).map { min($1, $0.minimum ?? $1) },
+                                 available: room, spacing: Self.spacing, overflow: Self.overflowWidth)
+        let hidden = Array(chips.dropFirst(fit.shown))
+        return HStack(spacing: Self.spacing) {
+            ForEach(Array(chips.prefix(fit.shown).enumerated()), id: \.element.id) { i, chip in
+                if i == fit.shown - 1, let width = fit.width {
+                    chip.view.frame(width: width, alignment: .leading)
+                } else {
+                    chip.view.fixedSize()
+                }
+            }
+            if !hidden.isEmpty { OverflowMenu(chips: hidden) }
+        }
+    }
+
+    /// Hidden copies at their own width, to know what fits.
+    private func measure(_ chips: [BarChip]) -> some View {
+        ZStack(alignment: .leading) {
+            ForEach(chips) { chip in
+                chip.view.fixedSize()
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { widths[chip.id] = $0 }
+            }
+        }
+        .hidden()
+        .allowsHitTesting(false)
+    }
+
+    private var chips: [BarChip] {
+        var out: [BarChip] = []
+        if let task = activity.task(for: session.sessionId) {
+            out.append(BarChip(id: "task", minimum: 110, view: AnyView(TaskChip(task: task)), menu: AnyView(
+                Button { } label: { Label(task, systemImage: "sparkles") }.disabled(true))))
+        }
+        if let work = activity.current(for: session.sessionId) {
+            if let ticket = work.ticket {
+                let title = work.ticketTitle ?? ticketTitle(ticket)
+                let url = ticketURL(ticket)
+                out.append(BarChip(id: "ticket", minimum: 140, view: AnyView(
+                    WorkChip(symbol: "ticket", tint: Theme.waiting, ref: ticket, title: title, url: url, state: nil)),
+                    menu: AnyView(Self.link(symbol: "ticket", ref: ticket, title: title, url: url))))
+            }
+            if let pr = work.pr {
+                let title = activity.title(for: pr)
+                let url = activity.url(for: pr)
+                out.append(BarChip(id: "pr", minimum: 140, view: AnyView(
+                    WorkChip(symbol: "arrow.triangle.pull", tint: Theme.success, ref: pr.ref ?? "",
+                             title: title, url: url, state: activity.pr(for: pr)?.state)
+                        .onAppear { activity.appeared([pr]) }),
+                    menu: AnyView(Self.link(symbol: "arrow.triangle.pull", ref: pr.ref ?? "", title: title, url: url))))
+            }
+        }
+        if let status = CIChip.shown(for: session, in: store) {
+            // Nothing in it can be narrowed: whole or in the menu.
+            out.append(BarChip(id: "ci", minimum: nil, view: AnyView(CIChip(session: session)), menu: AnyView(
+                Menu {
+                    CIMenuItems(session: session)
+                } label: {
+                    Label(status.pr.map { "#\($0.number): \(CIChip.checksLabel(status.checks).lowercased())" } ?? "Checks and deploy",
+                          systemImage: "checkmark.seal")
+                })))
+        }
+        return out
+    }
+
+    private static func link(symbol: String, ref: String, title: String?, url: URL?) -> some View {
+        Button {
+            if let url { NSWorkspace.shared.open(url) }
+        } label: {
+            Label([ref, title.map { ActivityEvent.trimmed($0, ref: ref) }].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
+                  systemImage: symbol)
+        }
+        .disabled(url == nil)
+    }
+
     private func ticketTitle(_ ticket: String) -> String? {
         activity.events(for: session.sessionId).first { $0.ticket == ticket }.flatMap { activity.title(for: $0) }
     }
@@ -134,6 +203,52 @@ struct SessionWorkBar: View {
     private func ticketURL(_ ticket: String) -> URL? {
         (activity.all.first { $0.ticket == ticket && $0.url != nil }?.url ?? ActivityEvent.linearURL(for: ticket, in: activity.all))
             .flatMap(URL.init(string:))
+    }
+}
+
+/// One chip in the bar: itself, the narrowest it may be drawn (nil: only whole), and its entry in the "+N" menu.
+private struct BarChip: Identifiable {
+    let id: String
+    let minimum: CGFloat?
+    let view: AnyView
+    let menu: AnyView
+}
+
+/// "+2": the chips there was no room for.
+private struct OverflowMenu: View {
+    let chips: [BarChip]
+
+    var body: some View {
+        Menu {
+            ForEach(chips) { $0.menu }
+        } label: {
+            Text("+\(chips.count)")
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(Capsule().fill(Color.primary.opacity(0.06)))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(chips.count == 1 ? "1 more thing this session is on" : "\(chips.count) more things this session is on")
+    }
+}
+
+/// What the session is on, named by Claude Haiku.
+private struct TaskChip: View {
+    let task: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "sparkles").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
+            Text(task).font(.caption.weight(.semibold)).lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: 240, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(Capsule().fill(Theme.accent.opacity(0.1)))
+        .help(task + "\nNamed by Claude Haiku from your latest messages")
     }
 }
 
@@ -151,13 +266,14 @@ private struct WorkChip: View {
             if let url { NSWorkspace.shared.open(url) }
         } label: {
             HStack(spacing: 5) {
+                // The icon, ref and status keep their width; only the title gives way.
                 Image(systemName: symbol).font(.caption.weight(.semibold)).foregroundStyle(tint)
-                Text(ref).font(.caption.monospaced().weight(.semibold))
+                Text(ref).font(.caption.monospaced().weight(.semibold)).lineLimit(1).fixedSize()
                 if let title {
                     Text(ActivityEvent.trimmed(title, ref: ref)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                         .frame(maxWidth: 260, alignment: .leading)
                 }
-                if let state { PRStateBadge(state: state) }
+                if let state { PRStateBadge(state: state).fixedSize() }
             }
             .padding(.horizontal, 8).padding(.vertical, 4)
             .background(Capsule().fill(Color.primary.opacity(hovering && url != nil ? 0.1 : 0.06)))

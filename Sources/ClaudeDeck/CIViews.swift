@@ -8,8 +8,14 @@ struct CIChip: View {
     @Environment(SessionStore.self) private var store
     let session: Session
 
+    /// The status the chip shows for a session, or nil when it shows nothing.
+    @MainActor static func shown(for session: Session, in store: SessionStore) -> CIStatus? {
+        guard session.isLive, let status = store.ci.status(for: session), !status.isEmpty else { return nil }
+        return status
+    }
+
     var body: some View {
-        if session.isLive, let status = store.ci.status(for: session), !status.isEmpty {
+        if let status = Self.shown(for: session, in: store) {
             HStack(spacing: 2) {
                 chip(status)
                 Menu { CIMenuItems(session: session) } label: {
@@ -21,6 +27,8 @@ struct CIChip: View {
                 .foregroundStyle(.secondary)
                 .help("Fix failing checks, push, merge when green, or set this repo's deploy-status command")
             }
+            // Its words never wrap: squeezed, "#482" broke over two lines and "Checks passed" into "Ch / e…".
+            .fixedSize()
         }
     }
 
@@ -39,7 +47,7 @@ struct CIChip: View {
                         Text(pr.state == .merged ? "Merged" : "Closed").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
                     } else {
                         CIStateIcon(state: status.checks.state)
-                        Text(checksLabel(status.checks)).font(.caption2.weight(.medium)).foregroundStyle(tint(status.checks.state))
+                        Text(Self.checksLabel(status.checks)).font(.caption2.weight(.medium)).foregroundStyle(tint(status.checks.state))
                     }
                 }
                 if let deploy = status.deploy {
@@ -59,7 +67,7 @@ struct CIChip: View {
         .help(help(status))
     }
 
-    private func checksLabel(_ checks: CIChecks) -> String {
+    static func checksLabel(_ checks: CIChecks) -> String {
         switch checks.state {
         case .none: "No checks"
         case .pending: "Checks running"
@@ -80,7 +88,7 @@ struct CIChip: View {
     private func help(_ status: CIStatus) -> String {
         var lines: [String] = []
         if let pr = status.pr {
-            lines.append("PR #\(pr.number): \(checksLabel(status.checks).lowercased())")
+            lines.append("PR #\(pr.number): \(Self.checksLabel(status.checks).lowercased())")
             if !status.checks.failing.isEmpty { lines.append("Failing: " + status.checks.failing.joined(separator: ", ")) }
         }
         if let d = status.deploy {
