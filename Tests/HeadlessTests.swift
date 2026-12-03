@@ -565,6 +565,41 @@ func headlessTests() {
         expect(r.render(c).string.contains("Failed in background"))
     }
 
+    test("a long tool row gives way to its status, which is never cut off") {
+        // Deven's card: a description too long for the column cut the row's end, status and all.
+        let call = ToolCall(id: "toolu_1", name: "Bash", summary: "for i in $(seq 1 36); do echo tick; sleep 5; done",
+                            purpose: "Run a 3-minute ticking loop to test the background row")
+        var c = TranscriptContent(blocks: [.tools([call, ToolCall(id: "toolu_2", name: "Bash", summary: String(repeating: "x", count: 200))])],
+                                  results: [call.id: ToolResult(text: "backgrounded", isError: false), "toolu_2": ToolResult(text: "", isError: false)],
+                                  queued: [], outgoing: [], cwd: "/p", status: .busy, openToolId: nil, loaded: true)
+        c.tasks = [call.id: DeckTask(id: "b1", toolUseId: call.id, kind: .command, description: "loop", started: Date(), backgrounded: true)]
+        let rows = { (width: CGFloat) in
+            TranscriptRenderer(width: width, cwd: "/p", expanded: []).render(c).string.split(separator: "\n").filter { $0.contains("\t") }.map(String.init)
+        }
+        // Wide: the whole description.
+        expect(rows(900)[0].hasSuffix("\tRun a 3-minute ticking loop to test the background row\tIn background  Stop"))
+        // Narrow: the description is cut, the status kept whole, and the row fits on its line.
+        let narrow = rows(420)
+        expect(narrow[0].hasSuffix("…\tIn background  Stop"), narrow[0])
+        expect(narrow[1].hasSuffix("…\t✓"), narrow[1])
+        let tv = ColumnTextView(frame: .zero)
+        tv.setFrameSize(NSSize(width: 420 + 56, height: 200))
+        let text = TranscriptRenderer(width: tv.columnWidth, cwd: "/p", expanded: []).render(c)
+        tv.textStorage!.setAttributedString(text)
+        tv.layoutManager!.ensureLayout(for: tv.textContainer!)
+        let badge = tv.layoutManager!.glyphIndexForCharacter(at: (text.string as NSString).range(of: "In background").location)
+        expectEqual(tv.layoutManager!.truncatedGlyphRange(inLineFragmentForGlyphAt: badge).location, NSNotFound)
+    }
+
+    test("fitted: whole when it fits, else the longest start that fits, with …") {
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12)]
+        expectEqual(TranscriptRenderer.fitted("short", attrs, width: 500).string, "short")
+        let cut = TranscriptRenderer.fitted("a fairly long description of a step", attrs, width: 80)
+        expect(cut.string.hasSuffix("…") && cut.size().width <= 80, cut.string)
+        expect(!cut.string.contains(" …")) // no space before the …
+        expectEqual(TranscriptRenderer.fitted("anything", attrs, width: 0).string, "…")
+    }
+
     test("a tool card's Stop stops its task") {
         let ctl = TranscriptTextController(openURL: { _ in true })
         let tv = NSTextView()
