@@ -90,4 +90,6 @@ struct DeckRunSnapshot {
     let ask: PermissionAsk?
     /// Its permission mode, as Claude Code last reported it.
     var mode: String? = nil
+    /// Claude's tasks that are running, or ran in the background (`HeadlessState.tasks`).
+    var tasks: [DeckTask] = []
 }

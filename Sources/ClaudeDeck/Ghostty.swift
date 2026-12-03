@@ -162,7 +162,7 @@ enum Ghostty {
     /// still working: at the prompt Ctrl+B would move the cursor. Ghostty's `send key` takes no
     /// modifiers, so it's typed as its control character, passed in like the ↑ above.
     static func background(_ session: Session) async throws {
-        if session.isDeckRun { throw DeckRunHost.Failure(message: "Moving a running command to the background needs a terminal, so Deck can't do it for this session.") }
+        if session.isDeckRun { return try await DeckRunDriver.background(session) }
         guard PromptGuard.canInterrupt(session.pid.flatMap(SessionLoader.record(pid:))) else { throw Failure.notWorking }
         try await act(on: session, """
               perform action (item 4 of argv) on t

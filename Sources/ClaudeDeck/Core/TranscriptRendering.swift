@@ -47,6 +47,8 @@ struct TranscriptContent {
     /// The pictures you attached to messages you sent, by the message's text: a queued message
     /// is only text (Claude Code's queue and Deck's), so its bubble finds them here.
     var queuedImages: [String: [NSImage]] = [:]
+    /// A session Deck runs: its tasks that are, or were, in the background, by the tool call that started them.
+    var tasks: [String: DeckTask] = [:]
 
     /// The pictures attached to queued message `text`: by its text, or by how it starts (a session Deck
     /// runs adds the paths of files it couldn't attach after your text).
@@ -60,6 +62,7 @@ struct TranscriptContent {
     var signature: String {
         "\(blocks.count)|\(blocks.first?.id ?? "")|\(hasEarlier)|\(blocks.last?.id ?? "")|\(lastToolCount)|\(results.count)|\(queued.joined(separator: "\u{1}"))|"
             + "\(outgoing.map { "\($0.id)\($0.delivered)" }.joined())|\(status)|\(openToolId ?? "")|\(loaded)|\(focus ?? "")|\(sentHandoffs.count)|\(live?.count ?? -1)|\(policyAllowed.count)|\(queuedImages.count)"
+            + "|\(tasks.values.map { "\($0.id)\($0.state)\($0.backgrounded)" }.sorted().joined())"
     }
 
     private var lastToolCount: Int {
@@ -138,6 +141,8 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
     var onRemoveQueued: ((String) -> Void)?
     /// A handoff card's Send (false) or Edit First (true).
     var onHandoff: ((Handoff, _ edit: Bool) -> Void)?
+    /// A tool card's Stop, for its task in the background (by task id).
+    var onStopTask: ((String) -> Void)?
     private var firstBlockId: String?
     private var expanded: Set<String> = []
     private var lastSignature = ""
@@ -347,6 +352,10 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
         }
         if url.scheme == "deck", url.host == "queued" {
             if let i = Int(url.lastPathComponent), let queued = content?.queued, queued.indices.contains(i) { onRemoveQueued?(queued[i]) }
+            return true
+        }
+        if url.scheme == "deck", url.host == "stop-task" {
+            onStopTask?(url.lastPathComponent)
             return true
         }
         if url.scheme == "deck", url.host == "tool" {
@@ -1020,9 +1029,14 @@ struct TranscriptRenderer {
             line.append(status(call, result, c))
             line.append(NSAttributedString(string: "\n"))
             line.addAttribute(.paragraphStyle, value: rowStyle, range: NSRange(location: 0, length: line.length))
-            line.addAttribute(.link, value: url, range: NSRange(location: 0, length: line.length - 1))
+            // The row expands its card, except where it has a link of its own (a task's Stop).
+            line.enumerateAttribute(.link, in: NSRange(location: 0, length: line.length - 1)) { value, range, _ in
+                if value == nil { line.addAttribute(.link, value: url, range: range) }
+            }
             if call.purpose != nil {
-                line.addAttribute(.toolTip, value: String(call.summary.prefix(600)), range: NSRange(location: 0, length: line.length - 1))
+                line.enumerateAttribute(.toolTip, in: NSRange(location: 0, length: line.length - 1)) { value, range, _ in
+                    if value == nil { line.addAttribute(.toolTip, value: String(call.summary.prefix(600)), range: range) }
+                }
             }
             out.append(line)
             // The command itself, dimmed, under its description (in full when expanded).
@@ -1137,6 +1151,10 @@ struct TranscriptRenderer {
 
     private func status(_ call: ToolCall, _ result: ToolResult?, _ c: TranscriptContent) -> NSAttributedString {
         let font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        // Moved to the background: its result only says so, the task says how it's going.
+        if let task = c.tasks[call.id], task.backgrounded {
+            return backgroundStatus(task, font: font)
+        }
         if let result {
             return NSAttributedString(string: result.isError ? "✗" : "✓", attributes: [
                 .font: font, .foregroundColor: result.isError ? Palette.danger : Palette.success,
@@ -1148,6 +1166,28 @@ struct TranscriptRenderer {
                 : NSAttributedString(string: "running…", attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
         }
         return NSAttributedString(string: "–", attributes: [.font: font, .foregroundColor: NSColor.tertiaryLabelColor])
+    }
+
+    /// A tool card's state for a task in the background: running (with Stop), or how it ended.
+    private func backgroundStatus(_ task: DeckTask, font: NSFont) -> NSAttributedString {
+        let (text, color): (String, NSColor) = switch task.state {
+        case .running: ("In background", Palette.accent)
+        case .finished: ("Finished in background", Palette.success)
+        case .stopped: ("Stopped", NSColor.secondaryLabelColor)
+        case .failed: ("Failed in background", Palette.danger)
+        }
+        let out = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+        if let summary = task.summary {
+            out.addAttribute(.toolTip, value: summary, range: NSRange(location: 0, length: out.length))
+        }
+        if task.state == .running {
+            out.append(NSAttributedString(string: "  ", attributes: [.font: font]))
+            out.append(NSAttributedString(string: Self.stopTaskLabel, attributes: [
+                .font: font, .foregroundColor: Palette.danger, .link: Self.stopTaskLink(task.id),
+                .toolTip: task.kind == .agent ? "Stop this agent and what it started" : "Stop this command",
+            ]))
+        }
+        return out
     }
 
     // MARK: Helpers
@@ -1251,6 +1291,9 @@ struct TranscriptRenderer {
     /// A queued message's link to take it back out.
     static func queuedLink(_ index: Int) -> URL { URL(string: "deck://queued/\(index)")! }
     static let removeLabel = "Remove"
+    /// A tool card's link to stop its task in the background.
+    static func stopTaskLink(_ taskId: String) -> URL { URL(string: "deck://stop-task/\(taskId)")! }
+    static let stopTaskLabel = "Stop"
     /// A handoff card's actions, and the handoff they act on.
     static let handoffSend = URL(string: "deck://handoff/send")!
     static let handoffEdit = URL(string: "deck://handoff/edit")!

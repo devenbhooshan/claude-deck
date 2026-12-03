@@ -186,8 +186,8 @@ func headlessTests() {
         let i = decode(HeadlessOut.interrupt(id: "x1"))
         expectEqual(i["request_id"] as? String, "x1")
         expectEqual((i["request"] as? [String: Any])?["subtype"] as? String, "interrupt")
-        // Stop cancels what's queued too, as Esc does in the terminal (older Claude Codes ignore it).
-        expectEqual((i["request"] as? [String: Any])?["cancel_queued"] as? Bool, true)
+        // Stop never cancels what's queued: it's sent once the turn stops.
+        expect((i["request"] as? [String: Any])?["cancel_queued"] == nil)
         // A message carries the uuid Claude Code echoes back, lower case (it compares exact strings).
         let mid = UUID()
         expect(m["uuid"] == nil)
@@ -313,10 +313,23 @@ func headlessTests() {
         let ok: (String, [String: Any]) -> [String: Any] = { id, body in
             ["type": "control_response", "response": ["subtype": "success", "request_id": id, "response": body]]
         }
-        expectEqual(ev(ok("deck-interrupt-4", ["still_queued": [], "cancelled": ["AA-1"]])), .stopped(requestId: "deck-interrupt-4", cancelled: ["aa-1"]))
-        expectEqual(ev(ok("deck-interrupt-5", ["still_queued": ["aa-1"]])), .stopped(requestId: "deck-interrupt-5", cancelled: []))
+        expectEqual(ev(ok("deck-interrupt-4", ["still_queued": ["AA-1"]])), .stopped(requestId: "deck-interrupt-4", stillQueued: ["aa-1"]))
+        expectEqual(ev(ok("deck-interrupt-5", ["still_queued": []])), .stopped(requestId: "deck-interrupt-5", stillQueued: []))
+        // Older Claude Code: no receipt.
+        expectEqual(ev(ok("deck-interrupt-6", [:])), .stopped(requestId: "deck-interrupt-6", stillQueued: nil))
         expectEqual(ev(ok("deck-mode-8", [:])), .ignored)
-        expectEqual(ev(["type": "control_response", "response": ["subtype": "error", "request_id": "deck-interrupt-9", "error": "no"]]), .ignored)
+        expectEqual(ev(ok("deck-background-2", [:])), .ignored)
+        let failed: (String, String?) -> [String: Any] = { id, error in
+            var r: [String: Any] = ["subtype": "error", "request_id": id]
+            if let error { r["error"] = error }
+            return ["type": "control_response", "response": r]
+        }
+        expectEqual(ev(failed("deck-interrupt-9", "no")), .ignored)
+        expectEqual(ev(failed("deck-background-3", "Background tasks are turned off.")),
+                    .requestFailed("Couldn't move it to the background. Background tasks are turned off."))
+        expectEqual(ev(failed("deck-background-4", nil)), .requestFailed("Couldn't move it to the background."))
+        expectEqual(ev(failed("deck-stop-task-5", "gone")), .requestFailed("Couldn't stop that task. gone"))
+        expectEqual(ev(["type": "control_response", "response": ["subtype": "success", "request_id": "deck-interrupt-7"]]), .ignored)
         expectEqual(ev(["type": "control_response"]), .ignored)
     }
 
@@ -363,36 +376,203 @@ func headlessTests() {
         expectEqual(s.status, "idle")
     }
 
-    test("Stop cancels what's queued, and gives back only what Claude Code confirms it cancelled") {
+    test("Stop keeps what's queued: Claude Code sends it as the next turn") {
         var s = HeadlessState(sessionId: id1)
-        let a = UUID(), b = UUID()
+        let a = UUID(), b = UUID(), c = UUID()
         _ = s.send("start")
         _ = s.apply(.started(sessionId: id1))
         _ = s.send("one", id: a)
         _ = s.send("two", id: b)
         let lines = s.interrupt()
-        expect(s.queued.isEmpty)
-        expectEqual(s.status, "busy") // until the turn's result
         let request = decode(lines[0])
         let requestId = request["request_id"] as! String
         expect(requestId.hasPrefix(HeadlessOut.interruptPrefix))
-        expectEqual((request["request"] as? [String: Any])?["cancel_queued"] as? Bool, true)
+        // Nothing is cancelled: no cancel_queued, so Claude Code keeps the queue.
+        expectEqual(request["request"] as? [String: String], ["subtype": "interrupt"])
+        expectEqual(s.queued.map(\.text), ["one", "two"])
+        expectEqual(s.status, "busy")
         expectEqual(s.interrupt().count, 1) // a second Esc while it stops
-        // Claude had already read "one": only "two" comes back, once.
-        _ = s.apply(.stopped(requestId: requestId, cancelled: [HeadlessOut.uuid(b)]))
-        expectEqual(s.takeReturned(), ["two"])
-        expectEqual(s.takeReturned(), [])
-        _ = s.apply(.stopped(requestId: requestId, cancelled: [HeadlessOut.uuid(b)]))
-        expectEqual(s.takeReturned(), [])
-        // The interrupted turn's failure isn't reported.
+        // Sent after the Stop, before its answer: not something that Stop could have kept.
+        _ = s.send("three", id: c)
+        // The stopped turn had read "one"; "two" is still queued.
+        _ = s.apply(.stopped(requestId: requestId, stillQueued: [HeadlessOut.uuid(b)]))
+        expectEqual(s.queued.map(\.text), ["two", "three"])
+        // An answer to a Stop Deck doesn't know about, or a second one, changes nothing.
+        _ = s.apply(.stopped(requestId: requestId, stillQueued: []))
+        _ = s.apply(.stopped(requestId: "deck-interrupt-99", stillQueued: []))
+        expectEqual(s.queued.map(\.text), ["two", "three"])
+        // The interrupted turn's failure isn't reported, and the session stays working: the queue is next.
         _ = s.apply(.turnEnded(sessionId: nil, error: "interrupted"))
-        expectEqual(s.status, "idle")
         expect(s.lastError == nil)
-        // A Stop with nothing queued gives nothing back.
-        _ = s.send("again")
-        let more = s.interrupt()
-        _ = s.apply(.stopped(requestId: decode(more[0])["request_id"] as! String, cancelled: []))
-        expectEqual(s.takeReturned(), [])
+        expectEqual(s.status, "busy")
+        _ = s.apply(.started(sessionId: id1))
+        _ = s.apply(.taken(uuid: HeadlessOut.uuid(b)))
+        _ = s.apply(.taken(uuid: HeadlessOut.uuid(c)))
+        _ = s.apply(.turnEnded(sessionId: nil, error: nil))
+        expectEqual(s.status, "idle")
+    }
+
+    test("Stop: a Claude Code that doesn't list what's still queued keeps it all queued") {
+        var s = HeadlessState(sessionId: id1)
+        _ = s.send("start")
+        _ = s.apply(.started(sessionId: id1))
+        _ = s.send("one")
+        let id = decode(s.interrupt()[0])["request_id"] as! String
+        _ = s.apply(.stopped(requestId: id, stillQueued: nil))
+        expectEqual(s.queued.map(\.text), ["one"])
+    }
+
+    test("Background moves what Claude is waiting on to the background, only during a turn") {
+        var s = HeadlessState(sessionId: id1)
+        expectEqual(s.background(), []) // idle
+        _ = s.send("start")
+        expectEqual(s.background(), []) // its turn hasn't started
+        _ = s.apply(.started(sessionId: id1))
+        let lines = s.background()
+        expectEqual(lines.count, 1)
+        let request = decode(lines[0])
+        expect((request["request_id"] as! String).hasPrefix(HeadlessOut.backgroundPrefix))
+        expectEqual(request["type"] as? String, "control_request")
+        // No tool_use_id: everything running in the foreground, as Ctrl+B does.
+        expectEqual(request["request"] as? [String: String], ["subtype": "background_tasks"])
+        // A failure changes nothing about the turn.
+        _ = s.apply(.requestFailed("no"))
+        expectEqual(s.status, "busy")
+        _ = s.apply(.turnEnded(sessionId: nil, error: nil))
+        expectEqual(s.background(), [])
+    }
+
+    test("parse: Claude Code's task events (as 2.1.332 sends them)") {
+        let t = Date(timeIntervalSince1970: 1000)
+        let sys: ([String: Any]) -> [String: Any] = { var o = $0; o["type"] = "system"; return o }
+        expectEqual(ev(sys(["subtype": "task_started", "task_id": "b1", "tool_use_id": "toolu_1", "description": "Sleep",
+                            "is_backgrounded": false, "task_type": "local_bash"])),
+                    .taskStarted(DeckTask(id: "b1", toolUseId: "toolu_1", kind: .command, description: "Sleep", started: t, backgrounded: false)))
+        expectEqual(ev(sys(["subtype": "task_started", "task_id": "a1", "task_type": "local_agent", "is_backgrounded": true])),
+                    .taskStarted(DeckTask(id: "a1", toolUseId: nil, kind: .agent, description: "", started: t, backgrounded: true)))
+        expectEqual(ev(sys(["subtype": "task_started", "task_id": "w1", "task_type": "local_workflow"])),
+                    .taskStarted(DeckTask(id: "w1", toolUseId: nil, kind: .other, description: "", started: t, backgrounded: false)))
+        // An agent's own command ends with the agent: not listed.
+        expectEqual(ev(sys(["subtype": "task_started", "task_id": "b2", "owned_by_subagent": true, "task_type": "local_bash"])), .ignored)
+        expectEqual(ev(sys(["subtype": "task_started"])), .ignored)
+        expectEqual(ev(sys(["subtype": "task_updated", "task_id": "b1", "patch": ["is_backgrounded": true]])), .taskBackgrounded(id: "b1"))
+        expectEqual(ev(sys(["subtype": "task_updated", "task_id": "b1", "patch": ["status": "killed"]])), .ignored)
+        expectEqual(ev(sys(["subtype": "task_notification", "task_id": "b1", "status": "completed",
+                            "summary": "Background command \"Sleep\" completed (exit code 0)"])),
+                    .taskEnded(id: "b1", status: "completed", summary: "Background command \"Sleep\" completed (exit code 0)"))
+        expectEqual(ev(sys(["subtype": "task_notification", "task_id": "b1", "status": "stopped", "summary": ""])),
+                    .taskEnded(id: "b1", status: "stopped", summary: nil))
+        expectEqual(ev(sys(["subtype": "task_notification", "task_id": "b1"])), .ignored)
+        expectEqual(ev(sys(["subtype": "background_tasks_changed", "tasks": [["task_id": "b1", "task_type": "local_bash"], ["x": 1]]])),
+                    .backgroundTasks(["b1"]))
+        expectEqual(ev(sys(["subtype": "background_tasks_changed"])), .ignored)
+    }
+
+    test("tasks: what's in the background, how each ended, and Stop") {
+        let t = Date(timeIntervalSince1970: 1000)
+        func task(_ id: String, _ kind: DeckTask.Kind = .command, bg: Bool = false) -> DeckTask {
+            DeckTask(id: id, toolUseId: "toolu_" + id, kind: kind, description: id, started: t, backgrounded: bg)
+        }
+        var s = HeadlessState(sessionId: id1)
+        _ = s.send("go")
+        _ = s.apply(.started(sessionId: id1))
+        _ = s.apply(.taskStarted(task("fg")))
+        _ = s.apply(.taskStarted(task("b1")))
+        _ = s.apply(.taskStarted(task("a1", .agent, bg: true)))
+        expectEqual(s.inBackground.map(\.id), ["a1"])
+        // A repeated start replaces it rather than listing it twice.
+        _ = s.apply(.taskStarted(task("a1", .agent, bg: true)))
+        expectEqual(s.tasks.map(\.id), ["fg", "b1", "a1"])
+        _ = s.apply(.taskBackgrounded(id: "b1"))
+        _ = s.apply(.taskBackgrounded(id: "nope"))
+        expectEqual(s.inBackground.map(\.id), ["b1", "a1"])
+        // A foreground task that ends is dropped: its card has its result.
+        _ = s.apply(.taskEnded(id: "fg", status: "completed", summary: nil))
+        _ = s.apply(.taskEnded(id: "nope", status: "completed", summary: nil))
+        expectEqual(s.tasks.map(\.id), ["b1", "a1"])
+        // Stop: only a task that's still running.
+        let stop = decode(s.stopTask("a1")[0])
+        expect((stop["request_id"] as! String).hasPrefix(HeadlessOut.stopTaskPrefix))
+        expectEqual(stop["request"] as? [String: String], ["subtype": "stop_task", "task_id": "a1"])
+        expectEqual(s.stopTask("nope"), [])
+        _ = s.apply(.taskEnded(id: "a1", status: "stopped", summary: "Agent stopped"))
+        expectEqual(s.stopTask("a1"), [])
+        expectEqual(s.tasks.last?.state, .stopped)
+        expectEqual(s.tasks.last?.summary, "Agent stopped")
+        _ = s.apply(.taskStarted(task("b2", bg: true)))
+        _ = s.apply(.taskEnded(id: "b2", status: "failed", summary: nil))
+        expectEqual(s.tasks.last?.state, .failed)
+        // The full list: one that left it without a notice has ended; one in it is in the background.
+        _ = s.apply(.taskStarted(task("b3")))
+        _ = s.apply(.backgroundTasks(["b3"]))
+        expectEqual(s.inBackground.map(\.id), ["b3"])
+        expectEqual(s.tasks.first { $0.id == "b1" }?.state, .finished)
+        // Ended tasks are kept for their cards, up to a limit, oldest dropped first.
+        for i in 0..<(HeadlessState.keptEnded + 5) {
+            _ = s.apply(.taskStarted(task("x\(i)", bg: true)))
+            _ = s.apply(.taskEnded(id: "x\(i)", status: "completed", summary: nil))
+        }
+        expectEqual(s.tasks.filter { $0.state != .running }.count, HeadlessState.keptEnded)
+        expect(!s.tasks.contains { $0.id == "b1" })
+        expectEqual(s.inBackground.map(\.id), ["b3"])
+    }
+
+    test("a tool card says how its task in the background is doing, with Stop while it runs") {
+        let r = TranscriptRenderer(width: 700, cwd: "/p", expanded: [])
+        let t = Date(timeIntervalSince1970: 1000)
+        let calls = [ToolCall(id: "toolu_1", name: "Bash", summary: "sleep 60"), ToolCall(id: "toolu_2", name: "Agent", summary: "look"),
+                     ToolCall(id: "toolu_3", name: "Bash", summary: "make", purpose: "Build it"), ToolCall(id: "toolu_4", name: "Bash", summary: "ls")]
+        var c = TranscriptContent(blocks: [.tools(calls)], results: ["toolu_1": ToolResult(text: "Command was manually backgrounded", isError: false),
+                                                                     "toolu_4": ToolResult(text: "a", isError: false)],
+                                  queued: [], outgoing: [], cwd: "/p", status: .busy, openToolId: nil, loaded: true)
+        let before = c.signature
+        var agent = DeckTask(id: "a1", toolUseId: "toolu_2", kind: .agent, description: "look", started: t, backgrounded: true)
+        c.tasks = ["toolu_1": DeckTask(id: "b1", toolUseId: "toolu_1", kind: .command, description: "sleep", started: t, backgrounded: true),
+                   "toolu_2": agent,
+                   "toolu_3": DeckTask(id: "b3", toolUseId: "toolu_3", kind: .command, description: "make", started: t, backgrounded: true,
+                                       state: .finished, summary: "completed (exit code 0)"),
+                   "toolu_4": DeckTask(id: "b4", toolUseId: "toolu_4", kind: .command, description: "ls", started: t, backgrounded: false)]
+        expect(c.signature != before)
+        let out = r.render(c)
+        let s = out.string
+        expectEqual(s.components(separatedBy: "In background").count, 3)
+        expect(s.contains("Finished in background"))
+        expect(!s.contains("Stopped"))
+        // Each running task's Stop is its own link; the rest of the row still expands the card.
+        var stops: [URL] = []
+        var rows = 0
+        out.enumerateAttribute(.link, in: NSRange(location: 0, length: out.length)) { v, range, _ in
+            guard let url = v as? URL else { return }
+            if url.host == "stop-task" {
+                stops.append(url)
+                expectEqual((out.string as NSString).substring(with: range), TranscriptRenderer.stopTaskLabel)
+            }
+            if url.host == "tool" { rows += 1 }
+        }
+        expectEqual(stops, [TranscriptRenderer.stopTaskLink("b1"), TranscriptRenderer.stopTaskLink("a1")])
+        expect(rows >= 4)
+        // How it ended shows on hover; a row with a description keeps the badge's own hint.
+        var tips: [String] = []
+        out.enumerateAttribute(.toolTip, in: NSRange(location: 0, length: out.length)) { v, _, _ in if let v = v as? String { tips.append(v) } }
+        expect(tips.contains("completed (exit code 0)"))
+        expect(tips.contains("Stop this agent and what it started") && tips.contains("Stop this command"))
+        expect(tips.contains("make"))
+        agent.state = .stopped
+        c.tasks["toolu_2"] = agent
+        expect(r.render(c).string.contains("Stopped"))
+        agent.state = .failed
+        c.tasks["toolu_2"] = agent
+        expect(r.render(c).string.contains("Failed in background"))
+    }
+
+    test("a tool card's Stop stops its task") {
+        let ctl = TranscriptTextController(openURL: { _ in true })
+        let tv = NSTextView()
+        var stopped: [String] = []
+        expect(ctl.textView(tv, clickedOnLink: TranscriptRenderer.stopTaskLink("b1"), at: 0)) // nothing to call yet
+        ctl.onStopTask = { stopped.append($0) }
+        expect(ctl.textView(tv, clickedOnLink: TranscriptRenderer.stopTaskLink("b1"), at: 0))
+        expectEqual(stopped, ["b1"])
     }
 
     test("prompts: waiting, withdrawn, and answered only as you chose") {
@@ -564,6 +744,13 @@ func deckRunLoaderTests() {
         // A question isn't a tool prompt: no Allow / Deny, its own card.
         let (asking, _) = SessionLoader.deckRun(snap("waiting", ask: questionAsk), cache: [:])
         expect(asking.pendingTool == nil && !PromptGuard.canAnswerHere(asking))
+        // Its tasks: those in the background are what the bar's chip lists.
+        var withTasks = snap("busy")
+        withTasks.tasks = [DeckTask(id: "b1", toolUseId: nil, kind: .command, description: "sleep", started: t0, backgrounded: true),
+                           DeckTask(id: "b2", toolUseId: nil, kind: .command, description: "ls", started: t0, backgrounded: false)]
+        let tasked = SessionLoader.deckRun(withTasks, cache: [:]).0
+        expectEqual(tasked.deckTasks.count, 2)
+        expectEqual(tasked.inBackground.map(\.id), ["b1"])
         // Once it has a transcript, its title and activity come from there.
         box.jsonl("claude/projects/-p-app/\(id2).jsonl", [
             ["type": "custom-title", "customTitle": "From transcript", "sessionId": id2],

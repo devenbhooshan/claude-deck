@@ -24,6 +24,9 @@ struct TranscriptView: View {
     var held: [String]? = nil
     /// Tool calls one of Deck's policies allowed without asking: call id → policy name.
     var policyAllowed: [String: String] = [:]
+    /// A session Deck runs: its tasks in (or done in) the background, for their tool cards, and their Stop.
+    var deckTasks: [DeckTask] = []
+    var onStopDeckTask: ((String) -> Void)? = nil
 
     /// The last tool call, if it has no result yet. Older unresolved calls were interrupted.
     private var openTool: ToolCall? {
@@ -49,8 +52,10 @@ struct TranscriptView: View {
             cwd: cwd, status: status,
             openToolId: status == .busy || status == .waiting ? openTool?.id : nil,
             loaded: model.loaded, focus: model.focusText, hasEarlier: model.hasEarlier,
-            live: live, policyAllowed: policyAllowed, queuedImages: model.queuedImages),
-                           placeKey: placeKey, onReachTop: { model.loadEarlier() }, onRemoveQueued: onRemoveQueued)
+            live: live, policyAllowed: policyAllowed, queuedImages: model.queuedImages,
+            tasks: Dictionary(deckTasks.compactMap { t in t.toolUseId.map { ($0, t) } }, uniquingKeysWith: { $1 })),
+                           placeKey: placeKey, onReachTop: { model.loadEarlier() }, onRemoveQueued: onRemoveQueued,
+                           onStopTask: onStopDeckTask)
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 // The row's space is always reserved, so the transcript never jumps when it appears;
@@ -105,6 +110,7 @@ struct TranscriptTextView: NSViewRepresentable {
     var placeKey: String? = nil
     var onReachTop: (() -> Void)? = nil
     var onRemoveQueued: ((String) -> Void)? = nil
+    var onStopTask: ((String) -> Void)? = nil
     @Environment(SessionStore.self) private var store
 
     func makeCoordinator() -> Coordinator {
@@ -129,6 +135,7 @@ struct TranscriptTextView: NSViewRepresentable {
         context.coordinator.placeKey = placeKey
         context.coordinator.onReachTop = onReachTop
         context.coordinator.onRemoveQueued = onRemoveQueued
+        context.coordinator.onStopTask = onStopTask
         context.coordinator.render(force: false)
     }
 

@@ -233,14 +233,17 @@ struct SessionDetailView: View {
         VStack(spacing: 0) {
             TranscriptView(model: model, placeKey: session.sessionId, cwd: session.cwd, status: session.status, statusSince: session.statusSince,
                            onStop: drivable ? { store.interrupt(session) } : nil,
-                           // Ctrl+B needs a terminal.
-                           onBackground: drivable && !session.isDeckRun ? { store.background(session) } : nil,
+                           onBackground: drivable ? { store.background(session) } : nil,
                            // A session Deck runs sent what's queued to Claude Code already.
                            onRemoveQueued: drivable && !session.isDeckRun ? { store.removeQueued($0, in: session, model: model) } : nil,
                            background: session.background,
                            onStopTask: session.isLive ? { store.stopTask($0, in: session) } : nil,
                            live: liveReply, held: session.isDeckRun ? store.held(session) : nil,
-                           policyAllowed: store.policyAllowed)
+                           policyAllowed: store.policyAllowed,
+                           deckTasks: session.deckTasks,
+                           onStopDeckTask: session.isLive ? { id in
+                               if let t = session.deckTasks.first(where: { $0.id == id }) { store.stopDeckTask(t, in: session) }
+                           } : nil)
                 .padding(.trailing, boardInset)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { conversationWidth = $0 }
                 .overlay(alignment: .bottom) {
