@@ -833,6 +833,17 @@ final class SessionStore {
         }
     }
 
+    /// Stops a command or agent a session Deck runs has in the background (Claude Code's `stop_task`).
+    func stopDeckTask(_ task: DeckTask, in s: Session) {
+        do {
+            try DeckRunDriver.stopTask(task.id, in: s)
+            HUD.show("Stopping", detail: task.description.isEmpty ? s.displayTitle : task.description,
+                     symbol: "stop.circle.fill", tint: Theme.danger)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
     /// Remote Control you've just switched, by session id, shown until the session's record agrees.
     private(set) var remoteSwitching: [String: Bool] = [:]
 
@@ -1177,7 +1188,7 @@ final class SessionStore {
             self?.lastError = "\(name) stopped unexpectedly. \(detail)"
         }
         deckRuns.onFailure = { [weak self] message in
-            self?.lastError = "Couldn't move it to the background. \(message)"
+            self?.lastError = message
         }
         resumeOffer = DeckRuns.toResume
         // Reading your shell's PATH takes a moment: do it now, not when the first session starts.

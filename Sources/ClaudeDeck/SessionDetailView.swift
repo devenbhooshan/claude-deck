@@ -239,7 +239,11 @@ struct SessionDetailView: View {
                            background: session.background,
                            onStopTask: session.isLive ? { store.stopTask($0, in: session) } : nil,
                            live: liveReply, held: session.isDeckRun ? store.held(session) : nil,
-                           policyAllowed: store.policyAllowed)
+                           policyAllowed: store.policyAllowed,
+                           deckTasks: session.deckTasks,
+                           onStopDeckTask: session.isLive ? { id in
+                               if let t = session.deckTasks.first(where: { $0.id == id }) { store.stopDeckTask(t, in: session) }
+                           } : nil)
                 .padding(.trailing, boardInset)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { conversationWidth = $0 }
                 .overlay(alignment: .bottom) {

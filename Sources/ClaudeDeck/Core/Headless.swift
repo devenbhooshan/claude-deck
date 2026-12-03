@@ -193,6 +193,38 @@ struct QueuedMessage: Equatable, Identifiable {
     let text: String
 }
 
+/// A command or agent Claude runs as a task in a session Deck runs, from Claude Code's task events:
+/// what's in the background, and what became of it.
+struct DeckTask: Equatable, Identifiable {
+    enum Kind: Equatable {
+        case command, agent, other
+
+        init(_ taskType: String?) {
+            switch taskType {
+            case "local_bash": self = .command
+            case "local_agent": self = .agent
+            default: self = .other
+            }
+        }
+    }
+
+    enum State: Equatable { case running, finished, stopped, failed }
+
+    let id: String
+    /// The tool call that started it, to find its card in the conversation.
+    let toolUseId: String?
+    let kind: Kind
+    let description: String
+    let started: Date
+    /// Moved to the background (⌃B), or started there.
+    var backgrounded: Bool
+    var state: State = .running
+    /// How it ended, in Claude Code's words ("… completed (exit code 0)").
+    var summary: String? = nil
+
+    var inBackground: Bool { backgrounded && state == .running }
+}
+
 /// What Claude Code sent, one stdout line at a time.
 enum HeadlessEvent: Equatable {
     /// A turn started (Claude Code sends one system/init per turn); `mode` is its permission mode.
@@ -215,8 +247,16 @@ enum HeadlessEvent: Equatable {
     /// Its answer to Deck's `interrupt`: the messages still queued, by uuid, to run as the next
     /// turn. Nil from a Claude Code too old to say (it keeps them all).
     case stopped(requestId: String, stillQueued: [String]?)
-    /// Claude Code couldn't move what's running to the background, and why.
-    case backgroundFailed(String)
+    /// A request Deck made (Background, stopping a task) failed: what to tell you.
+    case requestFailed(String)
+    /// Claude Code started a task (a command or agent of Claude's own, not one an agent started).
+    case taskStarted(DeckTask)
+    /// It moved a task to the background.
+    case taskBackgrounded(id: String)
+    /// A task ended: "completed", "stopped" or "failed", with Claude Code's summary.
+    case taskEnded(id: String, status: String, summary: String?)
+    /// The tasks running in the background now, by id (sent whenever that changes).
+    case backgroundTasks([String])
     /// The turn ended. `error` is set when it failed for a reason other than being interrupted.
     case turnEnded(sessionId: String?, error: String?)
     case ignored
@@ -232,6 +272,22 @@ enum HeadlessEvent: Equatable {
             case "init": return (obj["session_id"] as? String).map { .started(sessionId: $0, mode: obj["permissionMode"] as? String) } ?? .ignored
             case "status": return (obj["permissionMode"] as? String).map { .mode($0) } ?? .ignored
             case "session_title_changed": return (obj["title"] as? String).map { .title($0) } ?? .ignored
+            case "task_started":
+                // An agent's own commands end with it: only Claude's are listed.
+                guard let id = obj["task_id"] as? String, obj["owned_by_subagent"] as? Bool != true else { return .ignored }
+                return .taskStarted(DeckTask(id: id, toolUseId: obj["tool_use_id"] as? String, kind: .init(obj["task_type"] as? String),
+                                             description: obj["description"] as? String ?? "", started: now,
+                                             backgrounded: obj["is_backgrounded"] as? Bool == true))
+            case "task_updated":
+                guard let id = obj["task_id"] as? String,
+                      (obj["patch"] as? [String: Any])?["is_backgrounded"] as? Bool == true else { return .ignored }
+                return .taskBackgrounded(id: id)
+            case "task_notification":
+                guard let id = obj["task_id"] as? String, let status = obj["status"] as? String else { return .ignored }
+                return .taskEnded(id: id, status: status, summary: (obj["summary"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+            case "background_tasks_changed":
+                guard let tasks = obj["tasks"] as? [[String: Any]] else { return .ignored }
+                return .backgroundTasks(tasks.compactMap { $0["task_id"] as? String })
             default: return .ignored
             }
         case "stream_event":
@@ -261,8 +317,11 @@ enum HeadlessEvent: Equatable {
         case "control_response":
             guard let response = obj["response"] as? [String: Any], let id = response["request_id"] as? String else { return .ignored }
             if response["subtype"] as? String == "error" {
-                guard id.hasPrefix(HeadlessOut.backgroundPrefix) else { return .ignored }
-                return .backgroundFailed(response["error"] as? String ?? "Claude Code couldn't move it to the background.")
+                let what: String
+                if id.hasPrefix(HeadlessOut.backgroundPrefix) { what = "Couldn't move it to the background." }
+                else if id.hasPrefix(HeadlessOut.stopTaskPrefix) { what = "Couldn't stop that task." }
+                else { return .ignored }
+                return .requestFailed((response["error"] as? String).map { "\(what) \($0)" } ?? what)
             }
             guard response["subtype"] as? String == "success", let body = response["response"] as? [String: Any],
                   id.hasPrefix(HeadlessOut.interruptPrefix) else { return .ignored }
@@ -325,6 +384,7 @@ enum HeadlessEvent: Equatable {
 enum HeadlessOut {
     static let interruptPrefix = "deck-interrupt-"
     static let backgroundPrefix = "deck-background-"
+    static let stopTaskPrefix = "deck-stop-task-"
 
     /// The uuid Claude Code echoes back when it reads the message (compared as an exact string).
     static func uuid(_ id: UUID) -> String { id.uuidString.lowercased() }
@@ -353,6 +413,11 @@ enum HeadlessOut {
     /// terminal: they keep running, and Claude carries on with its turn.
     static func background(id: String) -> Data {
         line(["type": "control_request", "request_id": id, "request": ["subtype": "background_tasks"]])
+    }
+
+    /// Stops one task (a command, or an agent and what it started).
+    static func stopTask(_ taskId: String, id: String) -> Data {
+        line(["type": "control_request", "request_id": id, "request": ["subtype": "stop_task", "task_id": taskId]])
     }
 
     /// The reply to a request Deck doesn't handle.
@@ -463,6 +528,13 @@ struct HeadlessState {
     /// What was queued when each Stop was sent, by request id, until Claude Code answers.
     private var stopping: [String: [UUID]] = [:]
     private(set) var live = LiveReply()
+    /// Claude's tasks that are running, or ran in the background, oldest first. A task that ended in
+    /// the foreground is dropped (its tool card says how it went); those that ended in the background
+    /// are kept, the newest `keptEnded`, for their cards.
+    private(set) var tasks: [DeckTask] = []
+    static let keptEnded = 50
+    /// What's running in the background now.
+    var inBackground: [DeckTask] { tasks.filter(\.inBackground) }
     /// Why the last turn failed, until the next one starts.
     private(set) var lastError: String?
     private var interrupting = false
@@ -520,7 +592,22 @@ struct HeadlessState {
             live.current = nil
             lastError = interrupting ? nil : error
             interrupting = false
-        case .backgroundFailed, .ignored:
+        case .taskStarted(let task):
+            tasks.removeAll { $0.id == task.id }
+            tasks.append(task)
+        case .taskBackgrounded(let id):
+            if let i = tasks.firstIndex(where: { $0.id == id }) { tasks[i].backgrounded = true }
+        case let .taskEnded(id, status, summary):
+            guard let i = tasks.firstIndex(where: { $0.id == id }) else { break }
+            tasks[i].state = status == "completed" ? .finished : status == "stopped" ? .stopped : .failed
+            tasks[i].summary = summary
+            pruneTasks()
+        case .backgroundTasks(let running):
+            // The full list: anything else that was running there has ended (its notice may be lost).
+            for i in tasks.indices where tasks[i].inBackground && !running.contains(tasks[i].id) { tasks[i].state = .finished }
+            for i in tasks.indices where running.contains(tasks[i].id) { tasks[i].backgrounded = true }
+            pruneTasks()
+        case .requestFailed, .ignored:
             break
         }
         return []
@@ -547,6 +634,21 @@ struct HeadlessState {
         stopping[requestId] = queued.map(\.id)
         interrupting = true
         return [HeadlessOut.interrupt(id: requestId)]
+    }
+
+    /// Stops a task that's still running (one in the background, or what Claude waits on).
+    mutating func stopTask(_ id: String) -> [Data] {
+        guard tasks.contains(where: { $0.id == id && $0.state == .running }) else { return [] }
+        return [HeadlessOut.stopTask(id, id: HeadlessOut.stopTaskPrefix + "\(nextRequest())")]
+    }
+
+    private mutating func pruneTasks() {
+        tasks.removeAll { $0.state != .running && !$0.backgrounded }
+        let ended = tasks.filter { $0.state != .running }
+        if ended.count > Self.keptEnded {
+            let drop = Set(ended.prefix(ended.count - Self.keptEnded).map(\.id))
+            tasks.removeAll { drop.contains($0.id) }
+        }
     }
 
     /// Moves what Claude is waiting on (a command, an agent) to the background, so the turn goes on.

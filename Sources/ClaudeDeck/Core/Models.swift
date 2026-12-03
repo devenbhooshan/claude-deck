@@ -109,6 +109,11 @@ struct Session: Identifiable, Equatable {
     var pendingRules: [String] = []
     /// For a session Deck runs: its permission mode ("auto", "default"…), as Claude Code reports it.
     var permissionMode: String? = nil
+    /// For a session Deck runs: Claude's commands and agents that are running, or ran in the
+    /// background, from Claude Code's task events.
+    var deckTasks: [DeckTask] = []
+    /// Those still running in the background.
+    var inBackground: [DeckTask] { deckTasks.filter(\.inBackground) }
 
     var isLive: Bool { pid != nil }
     /// Whether Deck may drive it through a terminal (answer prompts, type, restart, end).

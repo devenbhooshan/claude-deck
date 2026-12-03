@@ -95,6 +95,11 @@ final class DeckRunSession {
         write(state.background())
     }
 
+    /// Stops one of Claude's tasks (a command or agent in the background).
+    func stopTask(_ id: String) {
+        write(state.stopTask(id))
+    }
+
     /// Answers the open prompt with what you chose. False if there's no such prompt any more
     /// (or the answer doesn't fit it), in which case nothing is sent.
     @discardableResult
@@ -140,6 +145,7 @@ final class DeckRunSession {
 
     private func handle(_ event: HeadlessEvent) {
         let before = (state.sessionId, state.status, state.asks.map(\.requestId), state.queued.count)
+        let beforeTasks = state.tasks
         let beforeInfo = (state.title, state.lastError, state.mode)
         write(state.apply(event))
         switch event {
@@ -149,11 +155,11 @@ final class DeckRunSession {
             liveRevision += 1
         }
         if case .text = event { keepPruning() }
-        if case .backgroundFailed(let message) = event { onFailure?(message) }
+        if case .requestFailed(let message) = event { onFailure?(message) }
         if state.sessionId != before.0 { onIdChange?(before.0, state.sessionId) }
         let after = (state.sessionId, state.status, state.asks.map(\.requestId), state.queued.count)
         let afterInfo = (state.title, state.lastError, state.mode)
-        if after != before || afterInfo != beforeInfo { onChange?() }
+        if after != before || afterInfo != beforeInfo || state.tasks != beforeTasks { onChange?() }
     }
 
     /// Redraws for streamed words at most every `publishEvery`: each redraw lays out the whole
@@ -240,7 +246,7 @@ final class DeckRunHost {
         runs.values.filter(\.running).map { r in
             DeckRunSnapshot(sessionId: r.sessionId, pid: r.pid, cwd: r.cwd, name: r.name, title: r.state.title,
                             startedAt: r.startedAt, status: r.state.status, statusSince: r.state.statusSince,
-                            ask: r.state.asks.first, mode: r.state.mode)
+                            ask: r.state.asks.first, mode: r.state.mode, tasks: r.state.tasks)
         }
     }
 
@@ -387,6 +393,14 @@ enum DeckRunDriver {
         let run = try run(s)
         guard run.state.busy else { throw Ghostty.Failure.notWorking }
         run.interrupt()
+    }
+
+    static func stopTask(_ taskId: String, in s: Session) throws {
+        let run = try run(s)
+        guard run.state.tasks.contains(where: { $0.id == taskId && $0.state == .running }) else {
+            throw Failure(message: "That task has already ended.")
+        }
+        run.stopTask(taskId)
     }
 
     static func background(_ s: Session) throws {
