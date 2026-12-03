@@ -28,3 +28,25 @@ struct WorkBarFit: Equatable {
         return WorkBarFit(shown: ideal.count, width: nil)
     }
 }
+
+/// The row just above the message box: Claude's turn (what it's doing, Stop, Background) while it
+/// works, and what's running in the background, busy or idle, as the CLI shows it by its prompt.
+struct InputRow: Equatable {
+    /// What Claude is doing, with Stop and Background. Also drawn (faded out) when the row is empty,
+    /// so Stop doesn't pop in when a turn starts.
+    let turn: Bool
+    /// A terminal session at its prompt with commands still running (found in the process list).
+    let processes: Bool
+    /// A session Deck runs with commands or agents in the background (from Claude Code's task events).
+    let tasks: Bool
+    /// The row is on screen; its space is always kept, so the conversation never jumps.
+    let active: Bool
+
+    init(status: SessionStatus, sending: Bool, processes: Bool, tasks: Bool) {
+        let working = status == .busy || sending
+        self.processes = !sending && (status == .background || (status == .idle && processes))
+        self.tasks = tasks
+        turn = !self.processes && (working || !tasks)
+        active = working || self.processes || tasks
+    }
+}

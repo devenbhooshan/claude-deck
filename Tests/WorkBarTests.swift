@@ -53,4 +53,31 @@ func workBarTests() {
         expectEqual(WorkBarFit.fit(ideal: [200], minimum: [90], available: 60, spacing: 8, overflow: 30),
                     WorkBarFit(shown: 0, width: nil))
     }
+
+    test("the row above the message box: Claude's turn, and what's running in the background") {
+        func row(_ status: SessionStatus, sending: Bool = false, processes: Bool = false, tasks: Bool = false) -> InputRow {
+            InputRow(status: status, sending: sending, processes: processes, tasks: tasks)
+        }
+        // Working: the turn, plus a session Deck runs' tasks in the background beside it.
+        expectEqual(row(.busy), InputRow(status: .busy, sending: false, processes: false, tasks: false))
+        let busy = row(.busy, tasks: true)
+        expect(busy.turn && busy.tasks && !busy.processes && busy.active)
+        // A message on its way counts as working.
+        let sending = row(.idle, sending: true, processes: true)
+        expect(sending.turn && !sending.processes && sending.active)
+        // Idle with tasks in the background: only they show, without Stop or Background.
+        let idle = row(.idle, tasks: true)
+        expect(!idle.turn && idle.tasks && idle.active)
+        // Waiting on you: the tasks still show.
+        let waiting = row(.waiting, tasks: true)
+        expect(!waiting.turn && waiting.tasks && waiting.active)
+        // Nothing going on: hidden, the turn kept underneath so Stop doesn't pop in.
+        let quiet = row(.idle)
+        expect(quiet.turn && !quiet.tasks && !quiet.processes && !quiet.active)
+        // A terminal session at its prompt with commands running: their pill, not the turn.
+        let shell = row(.idle, processes: true)
+        expect(shell.processes && !shell.turn && shell.active)
+        expect(row(.background).processes)
+        expect(!row(.busy, processes: true).processes) // only at its prompt
+    }
 }

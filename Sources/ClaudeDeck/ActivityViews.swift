@@ -173,17 +173,6 @@ struct SessionWorkBar: View {
                     menu: AnyView(Self.link(symbol: "arrow.triangle.pull", ref: pr.ref ?? "", title: title, url: url))))
             }
         }
-        let background = session.inBackground
-        if !background.isEmpty {
-            // Whole or in the menu: its count and time can't be narrowed.
-            out.append(BarChip(id: "background", minimum: nil,
-                               view: AnyView(BackgroundTasksChip(tasks: background, onStop: stop)),
-                               menu: AnyView(Menu {
-                                   BackgroundTaskItems(tasks: background, onStop: stop)
-                               } label: {
-                                   Label(BackgroundTasksChip.title(background), systemImage: "arrow.down.right.square")
-                               })))
-        }
         if let status = CIChip.shown(for: session, in: store) {
             // Nothing in it can be narrowed: whole or in the menu.
             out.append(BarChip(id: "ci", minimum: nil, view: AnyView(CIChip(session: session)), menu: AnyView(
@@ -196,8 +185,6 @@ struct SessionWorkBar: View {
         }
         return out
     }
-
-    private func stop(_ task: DeckTask) { store.stopDeckTask(task, in: session) }
 
     private static func link(symbol: String, ref: String, title: String?, url: URL?) -> some View {
         Button {
@@ -245,63 +232,6 @@ private struct OverflowMenu: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .help(chips.count == 1 ? "1 more thing this session is on" : "\(chips.count) more things this session is on")
-    }
-}
-
-/// "2 in background · 3m": a session Deck runs has commands or agents running in the background
-/// (moved there with ⌃B, or started there). Its menu lists them, each with Stop.
-private struct BackgroundTasksChip: View {
-    let tasks: [DeckTask]
-    let onStop: (DeckTask) -> Void
-
-    static func title(_ tasks: [DeckTask]) -> String {
-        if tasks.count == 1 { return tasks[0].kind == .agent ? "1 agent in background" : "1 in background" }
-        return "\(tasks.count) in background"
-    }
-
-    var body: some View {
-        Menu {
-            BackgroundTaskItems(tasks: tasks, onStop: onStop)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "arrow.down.right.square").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
-                Text(Self.title(tasks)).font(.caption.weight(.semibold)).lineLimit(1)
-                if let oldest = tasks.map(\.started).min() {
-                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                        Text(Format.elapsed(since: oldest, now: ctx.date))
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-            }
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Capsule().fill(Theme.accent.opacity(0.1)))
-            .contentShape(Capsule())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(tasks.map { BackgroundTaskItems.name($0) }.joined(separator: "\n"))
-    }
-}
-
-/// Each task in the background, and its Stop.
-private struct BackgroundTaskItems: View {
-    let tasks: [DeckTask]
-    let onStop: (DeckTask) -> Void
-
-    static func name(_ task: DeckTask) -> String {
-        let what = task.description.isEmpty ? (task.kind == .agent ? "Agent" : "Command") : task.description
-        return task.kind == .agent ? "Agent: \(what)" : what
-    }
-
-    var body: some View {
-        ForEach(tasks) { task in
-            Section(Self.name(task) + " · " + Format.elapsed(since: task.started)) {
-                Button(role: .destructive) { onStop(task) } label: {
-                    Label(task.kind == .agent ? "Stop Agent" : "Stop", systemImage: "stop.fill")
-                }
-            }
-        }
     }
 }
 

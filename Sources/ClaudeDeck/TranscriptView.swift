@@ -39,12 +39,13 @@ struct TranscriptView: View {
     /// and keep it on continuously until Claude reports it's working (no gap, no flicker).
     private var sending: Bool { status != .busy && status != .waiting && model.awaitingPickup }
 
-    private var active: Bool { status == .busy || sending || showsTasks }
-
-    /// Claude is at its prompt with something still running: the tasks take the pill.
-    private var showsTasks: Bool {
-        !sending && (status == .background || (status == .idle && !background.isEmpty))
+    /// What the row above the message box shows: Claude's turn, and what's running in the background.
+    private var row: InputRow {
+        InputRow(status: status, sending: sending, processes: !background.isEmpty, tasks: !inBackground.isEmpty)
     }
+
+    /// A session Deck runs: its commands and agents running in the background now.
+    private var inBackground: [DeckTask] { deckTasks.filter(\.inBackground) }
 
     var body: some View {
         TranscriptTextView(content: TranscriptContent(
@@ -60,16 +61,17 @@ struct TranscriptView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 // The row's space is always reserved, so the transcript never jumps when it appears;
                 // its contents fade in and out. Lined up with the reading column, under the last message.
+                let row = self.row
                 HStack(spacing: 8) {
-                    if showsTasks {
+                    if row.processes {
                         BackgroundTasksPill(tasks: background, since: statusSince, onStop: onStopTask)
-                    } else {
+                    } else if row.turn {
                         WorkingRow(tool: status == .busy ? openTool : nil, since: model.turnStart ?? statusSince,
                                    sending: sending)
                             .padding(.horizontal, 12).padding(.vertical, 6)
                             .background(Capsule().fill(Color.primary.opacity(0.05)))
                     }
-                    if let onStop, !showsTasks {
+                    if let onStop, row.turn {
                         // Present from the start (no second pop-in), usable once Claude is working.
                         Button(action: onStop) {
                             Label("Stop", systemImage: "stop.fill")
@@ -79,7 +81,7 @@ struct TranscriptView: View {
                         .disabled(status != .busy)
                         .help("Stop Claude's current step (⌘.)")
                     }
-                    if let onBackground, !showsTasks {
+                    if let onBackground, row.turn {
                         Button(action: onBackground) {
                             Label("Background", systemImage: "arrow.down.right.square")
                         }
@@ -88,6 +90,9 @@ struct TranscriptView: View {
                         .disabled(status != .busy)
                         .help("Move the running command or agent to the background, so Claude can carry on (⌃B)")
                     }
+                    if row.tasks {
+                        DeckBackgroundPill(tasks: inBackground, onStop: { onStopDeckTask?($0.id) })
+                    }
                     Spacer()
                 }
                 .frame(height: 30)
@@ -95,9 +100,9 @@ struct TranscriptView: View {
                 .padding(.horizontal, 28)
                 .padding(.vertical, 5)
                 .frame(maxWidth: .infinity)
-                .opacity(active ? 1 : 0)
-                .allowsHitTesting(active)
-                .animation(.easeInOut(duration: 0.2), value: active)
+                .opacity(row.active ? 1 : 0)
+                .allowsHitTesting(row.active)
+                .animation(.easeInOut(duration: 0.2), value: row.active)
                 .animation(.easeInOut(duration: 0.2), value: status)
             }
     }
@@ -257,4 +262,62 @@ struct WorkingRow: View {
     }
 
     private func elapsed(_ start: Date, _ now: Date) -> String { Format.elapsed(since: start, now: now) }
+}
+
+/// "2 in background · 3m", just above the message box: a session Deck runs has commands or agents
+/// running in the background (moved there with ⌃B, or started there), busy or idle. It opens to
+/// list them, each with Stop.
+struct DeckBackgroundPill: View {
+    let tasks: [DeckTask]
+    let onStop: (DeckTask) -> Void
+
+    static func title(_ tasks: [DeckTask]) -> String {
+        if tasks.count == 1 { return tasks[0].kind == .agent ? "1 agent in background" : "1 in background" }
+        return "\(tasks.count) in background"
+    }
+
+    var body: some View {
+        Menu {
+            BackgroundTaskItems(tasks: tasks, onStop: onStop)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.down.right.square").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
+                Text(Self.title(tasks)).font(.caption.weight(.semibold)).lineLimit(1).fixedSize()
+                if let oldest = tasks.map(\.started).min() {
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        Text(Format.elapsed(since: oldest, now: ctx.date))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(Capsule().fill(Theme.accent.opacity(0.1)))
+            .contentShape(Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(tasks.map { BackgroundTaskItems.name($0) }.joined(separator: "\n"))
+    }
+}
+
+/// Each task in the background, and its Stop.
+struct BackgroundTaskItems: View {
+    let tasks: [DeckTask]
+    let onStop: (DeckTask) -> Void
+
+    static func name(_ task: DeckTask) -> String {
+        let what = task.description.isEmpty ? (task.kind == .agent ? "Agent" : "Command") : task.description
+        return task.kind == .agent ? "Agent: \(what)" : what
+    }
+
+    var body: some View {
+        ForEach(tasks) { task in
+            Section(Self.name(task) + " · " + Format.elapsed(since: task.started)) {
+                Button(role: .destructive) { onStop(task) } label: {
+                    Label(task.kind == .agent ? "Stop Agent" : "Stop", systemImage: "stop.fill")
+                }
+            }
+        }
+    }
 }
