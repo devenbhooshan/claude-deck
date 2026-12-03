@@ -1003,30 +1003,37 @@ struct TranscriptRenderer {
                 line.append(NSAttributedString(attachment: att))
             }
             // With a description, it says what the step is (the icon already says it's a command).
-            line.append(NSAttributedString(string: "\t" + (call.purpose == nil ? ToolStyle.displayName(call.name) + "  " : ""), attributes: [
+            let name = NSAttributedString(string: "\t" + (call.purpose == nil ? ToolStyle.displayName(call.name) + "  " : ""), attributes: [
                 .font: NSFont.systemFont(ofSize: 12.5, weight: .medium), .foregroundColor: NSColor.labelColor,
-            ]))
+            ])
+            line.append(name)
+            let state = status(call, result, c)
+            let stats = NSMutableAttributedString()
+            if let diff = call.diff {
+                let (added, removed) = LineDiff.stats(diff)
+                stats.append(NSAttributedString(string: "  +\(added)", attributes: [.font: mono, .foregroundColor: Palette.success]))
+                stats.append(NSAttributedString(string: " −\(removed)", attributes: [.font: mono, .foregroundColor: Palette.danger]))
+            }
+            // The row is one line, cut at its end when too long: the text gives way, so the status
+            // (✓, a task in the background and its Stop) is never what's cut.
+            let room = inner - 22 - name.size().width - stats.size().width - state.size().width - Self.statusGap
             let firstLine = (call.summary.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? "")
                 .replacingOccurrences(of: cwd + "/", with: "")
                 .replacingOccurrences(of: NSHomeDirectory(), with: "~")
             let more = call.summary.contains("\n") ? " ⏎…" : ""
             if let purpose = call.purpose {
                 // What it's for, in words; the command goes on the line below.
-                line.append(NSAttributedString(string: String(purpose.prefix(160)), attributes: [
+                line.append(Self.fitted(String(purpose.prefix(160)), [
                     .font: NSFont.systemFont(ofSize: 12.5), .foregroundColor: NSColor.labelColor,
-                ]))
+                ], width: room))
             } else {
-                line.append(NSAttributedString(string: String(firstLine.prefix(120)) + more, attributes: [
+                line.append(Self.fitted(String(firstLine.prefix(120)) + more, [
                     .font: mono, .foregroundColor: NSColor.secondaryLabelColor,
-                ]))
+                ], width: room))
             }
-            if let diff = call.diff {
-                let (added, removed) = LineDiff.stats(diff)
-                line.append(NSAttributedString(string: "  +\(added)", attributes: [.font: mono, .foregroundColor: Palette.success]))
-                line.append(NSAttributedString(string: " −\(removed)", attributes: [.font: mono, .foregroundColor: Palette.danger]))
-            }
+            line.append(stats)
             line.append(NSAttributedString(string: "\t"))
-            line.append(status(call, result, c))
+            line.append(state)
             line.append(NSAttributedString(string: "\n"))
             line.addAttribute(.paragraphStyle, value: rowStyle, range: NSRange(location: 0, length: line.length))
             // The row expands its card, except where it has a link of its own (a task's Stop).
@@ -1166,6 +1173,23 @@ struct TranscriptRenderer {
                 : NSAttributedString(string: "running…", attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
         }
         return NSAttributedString(string: "–", attributes: [.font: font, .foregroundColor: NSColor.tertiaryLabelColor])
+    }
+
+    /// Room kept between a tool row's text and its status.
+    static let statusGap: CGFloat = 16
+
+    /// `text`, cut short with "…" to fit `width` (whole when it fits).
+    static func fitted(_ text: String, _ attributes: [NSAttributedString.Key: Any], width: CGFloat) -> NSAttributedString {
+        let whole = NSAttributedString(string: text, attributes: attributes)
+        guard whole.size().width > width else { return whole }
+        // The longest start that fits with its "…".
+        var low = 0, high = text.count
+        while low < high {
+            let mid = (low + high + 1) / 2
+            let trial = text.prefix(mid).trimmingCharacters(in: .whitespaces) + "…"
+            if NSAttributedString(string: trial, attributes: attributes).size().width <= width { low = mid } else { high = mid - 1 }
+        }
+        return NSAttributedString(string: text.prefix(low).trimmingCharacters(in: .whitespaces) + "…", attributes: attributes)
     }
 
     /// A tool card's state for a task in the background: running (with Stop), or how it ended.

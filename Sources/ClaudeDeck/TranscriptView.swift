@@ -265,11 +265,13 @@ struct WorkingRow: View {
 }
 
 /// "2 in background · 3m", just above the message box: a session Deck runs has commands or agents
-/// running in the background (moved there with ⌃B, or started there), busy or idle. It opens to
-/// list them, each with Stop.
+/// running in the background (moved there with ⌃B, or started there), busy or idle. A click opens
+/// the list, each with how long it has run and Stop. A button with a popover, not a menu: a menu's
+/// label is drawn as one icon and one line of text, which left out the time and the capsule.
 struct DeckBackgroundPill: View {
     let tasks: [DeckTask]
     let onStop: (DeckTask) -> Void
+    @State private var open = false
 
     static func title(_ tasks: [DeckTask]) -> String {
         if tasks.count == 1 { return tasks[0].kind == .agent ? "1 agent in background" : "1 in background" }
@@ -277,32 +279,36 @@ struct DeckBackgroundPill: View {
     }
 
     var body: some View {
-        Menu {
-            BackgroundTaskItems(tasks: tasks, onStop: onStop)
-        } label: {
+        Button { open.toggle() } label: {
             HStack(spacing: 5) {
                 Image(systemName: "arrow.down.right.square").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent)
                 Text(Self.title(tasks)).font(.caption.weight(.semibold)).lineLimit(1).fixedSize()
                 if let oldest = tasks.map(\.started).min() {
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                        Text(Format.elapsed(since: oldest, now: ctx.date))
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                        Text("· " + Format.elapsed(since: oldest, now: ctx.date))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                     }
                 }
+                Image(systemName: "chevron.up").font(.system(size: 8, weight: .bold)).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
             .background(Capsule().fill(Theme.accent.opacity(0.1)))
             .contentShape(Capsule())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.deckPlain)
         .fixedSize()
-        .help(tasks.map { BackgroundTaskItems.name($0) }.joined(separator: "\n"))
+        .help(tasks.map(BackgroundTaskList.name).joined(separator: "\n"))
+        .popover(isPresented: $open, arrowEdge: .top) {
+            BackgroundTaskList(tasks: tasks, onStop: { task in
+                onStop(task)
+                if tasks.count == 1 { open = false }
+            })
+        }
     }
 }
 
-/// Each task in the background, and its Stop.
-struct BackgroundTaskItems: View {
+/// Each task in the background, how long it has run, and its Stop.
+struct BackgroundTaskList: View {
     let tasks: [DeckTask]
     let onStop: (DeckTask) -> Void
 
@@ -312,12 +318,28 @@ struct BackgroundTaskItems: View {
     }
 
     var body: some View {
-        ForEach(tasks) { task in
-            Section(Self.name(task) + " · " + Format.elapsed(since: task.started)) {
-                Button(role: .destructive) { onStop(task) } label: {
-                    Label(task.kind == .agent ? "Stop Agent" : "Stop", systemImage: "stop.fill")
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Running in the background").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(tasks) { task in
+                        HStack(spacing: 8) {
+                            Image(systemName: task.kind == .agent ? "person.crop.circle" : "terminal")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text(Self.name(task)).font(.callout).lineLimit(1).truncationMode(.tail)
+                                .frame(maxWidth: 280, alignment: .leading)
+                            Text(Format.elapsed(since: task.started, now: ctx.date))
+                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                            Spacer(minLength: 8)
+                            Button { onStop(task) } label: { Label("Stop", systemImage: "stop.fill") }
+                                .buttonStyle(.deck(.secondary, size: .small))
+                                .help(task.kind == .agent ? "Stop this agent and what it started" : "Stop this command")
+                        }
+                    }
                 }
             }
         }
+        .padding(12)
+        .frame(minWidth: 300)
     }
 }
