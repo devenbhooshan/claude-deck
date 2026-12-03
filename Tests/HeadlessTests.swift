@@ -186,8 +186,8 @@ func headlessTests() {
         let i = decode(HeadlessOut.interrupt(id: "x1"))
         expectEqual(i["request_id"] as? String, "x1")
         expectEqual((i["request"] as? [String: Any])?["subtype"] as? String, "interrupt")
-        // Stop cancels what's queued too, as Esc does in the terminal (older Claude Codes ignore it).
-        expectEqual((i["request"] as? [String: Any])?["cancel_queued"] as? Bool, true)
+        // Stop never cancels what's queued: it's sent once the turn stops.
+        expect((i["request"] as? [String: Any])?["cancel_queued"] == nil)
         // A message carries the uuid Claude Code echoes back, lower case (it compares exact strings).
         let mid = UUID()
         expect(m["uuid"] == nil)
@@ -313,10 +313,21 @@ func headlessTests() {
         let ok: (String, [String: Any]) -> [String: Any] = { id, body in
             ["type": "control_response", "response": ["subtype": "success", "request_id": id, "response": body]]
         }
-        expectEqual(ev(ok("deck-interrupt-4", ["still_queued": [], "cancelled": ["AA-1"]])), .stopped(requestId: "deck-interrupt-4", cancelled: ["aa-1"]))
-        expectEqual(ev(ok("deck-interrupt-5", ["still_queued": ["aa-1"]])), .stopped(requestId: "deck-interrupt-5", cancelled: []))
+        expectEqual(ev(ok("deck-interrupt-4", ["still_queued": ["AA-1"]])), .stopped(requestId: "deck-interrupt-4", stillQueued: ["aa-1"]))
+        expectEqual(ev(ok("deck-interrupt-5", ["still_queued": []])), .stopped(requestId: "deck-interrupt-5", stillQueued: []))
+        // Older Claude Code: no receipt.
+        expectEqual(ev(ok("deck-interrupt-6", [:])), .stopped(requestId: "deck-interrupt-6", stillQueued: nil))
         expectEqual(ev(ok("deck-mode-8", [:])), .ignored)
-        expectEqual(ev(["type": "control_response", "response": ["subtype": "error", "request_id": "deck-interrupt-9", "error": "no"]]), .ignored)
+        expectEqual(ev(ok("deck-background-2", [:])), .ignored)
+        let failed: (String, String?) -> [String: Any] = { id, error in
+            var r: [String: Any] = ["subtype": "error", "request_id": id]
+            if let error { r["error"] = error }
+            return ["type": "control_response", "response": r]
+        }
+        expectEqual(ev(failed("deck-interrupt-9", "no")), .ignored)
+        expectEqual(ev(failed("deck-background-3", "Background tasks are turned off.")), .backgroundFailed("Background tasks are turned off."))
+        expectEqual(ev(failed("deck-background-4", nil)), .backgroundFailed("Claude Code couldn't move it to the background."))
+        expectEqual(ev(["type": "control_response", "response": ["subtype": "success", "request_id": "deck-interrupt-7"]]), .ignored)
         expectEqual(ev(["type": "control_response"]), .ignored)
     }
 
@@ -363,36 +374,70 @@ func headlessTests() {
         expectEqual(s.status, "idle")
     }
 
-    test("Stop cancels what's queued, and gives back only what Claude Code confirms it cancelled") {
+    test("Stop keeps what's queued: Claude Code sends it as the next turn") {
         var s = HeadlessState(sessionId: id1)
-        let a = UUID(), b = UUID()
+        let a = UUID(), b = UUID(), c = UUID()
         _ = s.send("start")
         _ = s.apply(.started(sessionId: id1))
         _ = s.send("one", id: a)
         _ = s.send("two", id: b)
         let lines = s.interrupt()
-        expect(s.queued.isEmpty)
-        expectEqual(s.status, "busy") // until the turn's result
         let request = decode(lines[0])
         let requestId = request["request_id"] as! String
         expect(requestId.hasPrefix(HeadlessOut.interruptPrefix))
-        expectEqual((request["request"] as? [String: Any])?["cancel_queued"] as? Bool, true)
+        // Nothing is cancelled: no cancel_queued, so Claude Code keeps the queue.
+        expectEqual(request["request"] as? [String: String], ["subtype": "interrupt"])
+        expectEqual(s.queued.map(\.text), ["one", "two"])
+        expectEqual(s.status, "busy")
         expectEqual(s.interrupt().count, 1) // a second Esc while it stops
-        // Claude had already read "one": only "two" comes back, once.
-        _ = s.apply(.stopped(requestId: requestId, cancelled: [HeadlessOut.uuid(b)]))
-        expectEqual(s.takeReturned(), ["two"])
-        expectEqual(s.takeReturned(), [])
-        _ = s.apply(.stopped(requestId: requestId, cancelled: [HeadlessOut.uuid(b)]))
-        expectEqual(s.takeReturned(), [])
-        // The interrupted turn's failure isn't reported.
+        // Sent after the Stop, before its answer: not something that Stop could have kept.
+        _ = s.send("three", id: c)
+        // The stopped turn had read "one"; "two" is still queued.
+        _ = s.apply(.stopped(requestId: requestId, stillQueued: [HeadlessOut.uuid(b)]))
+        expectEqual(s.queued.map(\.text), ["two", "three"])
+        // An answer to a Stop Deck doesn't know about, or a second one, changes nothing.
+        _ = s.apply(.stopped(requestId: requestId, stillQueued: []))
+        _ = s.apply(.stopped(requestId: "deck-interrupt-99", stillQueued: []))
+        expectEqual(s.queued.map(\.text), ["two", "three"])
+        // The interrupted turn's failure isn't reported, and the session stays working: the queue is next.
         _ = s.apply(.turnEnded(sessionId: nil, error: "interrupted"))
-        expectEqual(s.status, "idle")
         expect(s.lastError == nil)
-        // A Stop with nothing queued gives nothing back.
-        _ = s.send("again")
-        let more = s.interrupt()
-        _ = s.apply(.stopped(requestId: decode(more[0])["request_id"] as! String, cancelled: []))
-        expectEqual(s.takeReturned(), [])
+        expectEqual(s.status, "busy")
+        _ = s.apply(.started(sessionId: id1))
+        _ = s.apply(.taken(uuid: HeadlessOut.uuid(b)))
+        _ = s.apply(.taken(uuid: HeadlessOut.uuid(c)))
+        _ = s.apply(.turnEnded(sessionId: nil, error: nil))
+        expectEqual(s.status, "idle")
+    }
+
+    test("Stop: a Claude Code that doesn't list what's still queued keeps it all queued") {
+        var s = HeadlessState(sessionId: id1)
+        _ = s.send("start")
+        _ = s.apply(.started(sessionId: id1))
+        _ = s.send("one")
+        let id = decode(s.interrupt()[0])["request_id"] as! String
+        _ = s.apply(.stopped(requestId: id, stillQueued: nil))
+        expectEqual(s.queued.map(\.text), ["one"])
+    }
+
+    test("Background moves what Claude is waiting on to the background, only during a turn") {
+        var s = HeadlessState(sessionId: id1)
+        expectEqual(s.background(), []) // idle
+        _ = s.send("start")
+        expectEqual(s.background(), []) // its turn hasn't started
+        _ = s.apply(.started(sessionId: id1))
+        let lines = s.background()
+        expectEqual(lines.count, 1)
+        let request = decode(lines[0])
+        expect((request["request_id"] as! String).hasPrefix(HeadlessOut.backgroundPrefix))
+        expectEqual(request["type"] as? String, "control_request")
+        // No tool_use_id: everything running in the foreground, as Ctrl+B does.
+        expectEqual(request["request"] as? [String: String], ["subtype": "background_tasks"])
+        // A failure changes nothing about the turn.
+        _ = s.apply(.backgroundFailed("no"))
+        expectEqual(s.status, "busy")
+        _ = s.apply(.turnEnded(sessionId: nil, error: nil))
+        expectEqual(s.background(), [])
     }
 
     test("prompts: waiting, withdrawn, and answered only as you chose") {

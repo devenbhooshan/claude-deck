@@ -233,8 +233,7 @@ struct SessionDetailView: View {
         VStack(spacing: 0) {
             TranscriptView(model: model, placeKey: session.sessionId, cwd: session.cwd, status: session.status, statusSince: session.statusSince,
                            onStop: drivable ? { store.interrupt(session) } : nil,
-                           // Ctrl+B needs a terminal.
-                           onBackground: drivable && !session.isDeckRun ? { store.background(session) } : nil,
+                           onBackground: drivable ? { store.background(session) } : nil,
                            // A session Deck runs sent what's queued to Claude Code already.
                            onRemoveQueued: drivable && !session.isDeckRun ? { store.removeQueued($0, in: session, model: model) } : nil,
                            background: session.background,

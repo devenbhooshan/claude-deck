@@ -715,10 +715,13 @@ final class SessionStore {
     /// Stops the session's current step.
     func interrupt(_ s: Session) {
         guard !refuseBackground(s) else { return }
+        // A session Deck runs sends what you'd queued once the turn stops.
+        let queued = s.isDeckRun ? held(s).count : 0
         Task {
             do {
                 try await Ghostty.interrupt(s)
-                HUD.show("Stopped", detail: s.displayTitle, symbol: "stop.circle.fill", tint: Theme.danger)
+                HUD.show("Stopped", detail: queued == 0 ? s.displayTitle : queued == 1 ? "Sending your queued message next"
+                         : "Sending your \(queued) queued messages next", symbol: "stop.circle.fill", tint: Theme.danger)
             } catch {
                 lastError = error.localizedDescription
             }
@@ -1173,15 +1176,8 @@ final class SessionStore {
         deckRuns.onCrash = { [weak self] name, detail in
             self?.lastError = "\(name) stopped unexpectedly. \(detail)"
         }
-        deckRuns.onReturned = { [weak self] sessionId, texts in
-            guard let self, !texts.isEmpty else { return }
-            let text = texts.joined(separator: "\n\n")
-            if selectedId == sessionId {
-                composerInsert = text
-            } else {
-                Drafts.update(sessionId) { $0.text = $0.text.isEmpty ? text : $0.text + "\n\n" + text }
-            }
-            HUD.show("Your queued messages are back in the message box", detail: nil, symbol: "arrow.uturn.backward", tint: Theme.accent)
+        deckRuns.onFailure = { [weak self] message in
+            self?.lastError = "Couldn't move it to the background. \(message)"
         }
         resumeOffer = DeckRuns.toResume
         // Reading your shell's PATH takes a moment: do it now, not when the first session starts.

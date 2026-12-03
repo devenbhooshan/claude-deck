@@ -29,8 +29,8 @@ final class DeckRunSession {
     /// `/clear` started a new conversation, with a new id, in the same process.
     @ObservationIgnored var onIdChange: ((_ old: String, _ new: String) -> Void)?
     @ObservationIgnored var onExit: ((DeckRunSession) -> Void)?
-    /// Stop cancelled messages you'd queued: back to the message box.
-    @ObservationIgnored var onReturned: ((_ texts: [String]) -> Void)?
+    /// Claude Code couldn't move what's running to the background: why.
+    @ObservationIgnored var onFailure: ((_ message: String) -> Void)?
 
     @ObservationIgnored private let process = Process()
     @ObservationIgnored private let input = Pipe()
@@ -84,10 +84,15 @@ final class DeckRunSession {
         onChange?()
     }
 
-    /// Stops Claude's current turn. The messages you'd queued go back to the message box (`onReturned`).
+    /// Stops Claude's current turn. The messages you'd queued stay queued and are sent next.
     func interrupt() {
         write(state.interrupt())
         onChange?()
+    }
+
+    /// Moves the command or agent Claude is waiting on to the background (Ctrl+B in the terminal).
+    func background() {
+        write(state.background())
     }
 
     /// Answers the open prompt with what you chose. False if there's no such prompt any more
@@ -144,8 +149,7 @@ final class DeckRunSession {
             liveRevision += 1
         }
         if case .text = event { keepPruning() }
-        let returned = state.takeReturned()
-        if !returned.isEmpty { onReturned?(returned) }
+        if case .backgroundFailed(let message) = event { onFailure?(message) }
         if state.sessionId != before.0 { onIdChange?(before.0, state.sessionId) }
         let after = (state.sessionId, state.status, state.asks.map(\.requestId), state.queued.count)
         let afterInfo = (state.title, state.lastError, state.mode)
@@ -212,8 +216,8 @@ final class DeckRunHost {
     private(set) var runs: [String: DeckRunSession] = [:]
     /// Something the sidebar shows changed (a session started, ended, or changed status).
     @ObservationIgnored var onChange: (() -> Void)?
-    /// You interrupted a turn: the messages you'd queued, to put back in the message box.
-    @ObservationIgnored var onReturned: ((_ sessionId: String, _ texts: [String]) -> Void)?
+    /// Something you asked of a session failed (moving its work to the background): why.
+    @ObservationIgnored var onFailure: ((_ message: String) -> Void)?
     /// A session exited (however it ended).
     @ObservationIgnored var onExited: (() -> Void)?
     /// A session exited without you ending it: what it said, for an alert.
@@ -271,10 +275,7 @@ final class DeckRunHost {
             onChange?()
         }
         run.onExit = { [weak self] run in self?.exited(run) }
-        run.onReturned = { [weak self, weak run] texts in
-            guard let self, let run else { return }
-            onReturned?(run.sessionId, texts)
-        }
+        run.onFailure = { [weak self] message in self?.onFailure?(message) }
         try run.launch(executable: claude, arguments: args, path: Self.path)
         runs[launch.sessionId] = run
         DeckRuns.record(DeckRun(sessionId: launch.sessionId, cwd: folder, name: run.name, startedAt: run.startedAt))
@@ -386,6 +387,12 @@ enum DeckRunDriver {
         let run = try run(s)
         guard run.state.busy else { throw Ghostty.Failure.notWorking }
         run.interrupt()
+    }
+
+    static func background(_ s: Session) throws {
+        let run = try run(s)
+        guard run.state.status == "busy" else { throw Ghostty.Failure.notWorking }
+        run.background()
     }
 
     /// Ends and resumes it, so new skills, MCP servers and settings load. Only between turns.
