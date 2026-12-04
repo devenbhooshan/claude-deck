@@ -54,7 +54,8 @@ struct TranscriptView: View {
             openToolId: status == .busy || status == .waiting ? openTool?.id : nil,
             loaded: model.loaded, focus: model.focusText, hasEarlier: model.hasEarlier,
             live: live, policyAllowed: policyAllowed, queuedImages: model.queuedImages,
-            tasks: Dictionary(deckTasks.compactMap { t in t.toolUseId.map { ($0, t) } }, uniquingKeysWith: { $1 })),
+            tasks: Dictionary(deckTasks.compactMap { t in t.toolUseId.map { ($0, t) } }, uniquingKeysWith: { $1 }),
+            sends: model.sends),
                            placeKey: placeKey, onReachTop: { model.loadEarlier() }, onRemoveQueued: onRemoveQueued,
                            onStopTask: onStopDeckTask)
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)

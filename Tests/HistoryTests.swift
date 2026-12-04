@@ -183,4 +183,62 @@ func historyTests() {
         empty.userScrolled()
         TranscriptTextController.places = [:]
     }
+    test("transcript view: sending jumps to the bottom, however the message shows") {
+        TranscriptTextController.places = [:]
+        func content(_ count: Int = 60, queued: [String] = [], outgoing: [OutgoingMessage] = [], sends: Int) -> TranscriptContent {
+            var c = TranscriptContent(blocks: (0..<count).map { .item(item(.assistant("message \($0)"), "m\($0)")) }, results: [:],
+                                      queued: queued, outgoing: outgoing, cwd: "", status: .busy, openToolId: nil, loaded: true)
+            c.sends = sends
+            return c
+        }
+        func open(_ c: TranscriptContent) -> (TranscriptTextController, NSScrollView) {
+            let ctl = TranscriptTextController(openURL: { _ in true })
+            ctl.placeKey = "s"
+            let scroll = ctl.makeScrollView()
+            scroll.frame = NSRect(x: 0, y: 0, width: 900, height: 300)
+            scroll.tile()
+            ctl.content = c
+            ctl.render(force: false)
+            return (ctl, scroll)
+        }
+        let (ctl, scroll) = open(content(sends: 0))
+        let clip = scroll.contentView
+        func atBottom() -> Bool { clip.bounds.maxY >= ctl.textView!.frame.height - 1 }
+        func scrollUp() {
+            clip.scroll(to: NSPoint(x: 0, y: 200)); scroll.reflectScrolledClipView(clip)
+            ctl.userScrolled()
+            expect(!atBottom(), "scrolled up")
+            expect(TranscriptTextController.places["s"] != nil, "place remembered")
+        }
+        func show(_ c: TranscriptContent) { ctl.content = c; ctl.render(force: false) }
+        // Held while Claude works (a session Deck runs): it shows as queued, never as "Sending…".
+        scrollUp()
+        show(content(queued: ["next"], sends: 1))
+        expect(atBottom(), "a held message jumps to the bottom")
+        expect(TranscriptTextController.places["s"] == nil, "and forgets where you were")
+        // Claude's reply arrives: followed.
+        show(content(62, queued: ["next"], sends: 1))
+        expect(atBottom(), "follows the reply")
+        // The last "Sending…" landed and a new one replaced it before a render: the count of
+        // bubbles is the same, but it's a new message.
+        show(content(62, outgoing: [OutgoingMessage(text: "a", images: [])], sends: 2))
+        scrollUp()
+        show(content(62, outgoing: [OutgoingMessage(text: "b", images: [])], sends: 3))
+        expect(atBottom(), "a new message, with as many bubbles as before, jumps to the bottom")
+        // Nothing visible changed, but you sent (e.g. it landed at once): still jumps.
+        let same = content(62, sends: 3)
+        show(same)
+        scrollUp()
+        show(content(62, sends: 4))
+        expect(atBottom(), "a send with nothing else new jumps to the bottom")
+        // New content without a send leaves you where you were reading.
+        scrollUp()
+        let reading = clip.bounds.minY
+        show(content(64, sends: 4))
+        expectEqual(clip.bounds.minY, reading)
+        // Opening a conversation you'd sent in before (and scrolled up in since) keeps your place.
+        let (back, scroll2) = open(content(64, sends: 4))
+        expect(scroll2.contentView.bounds.maxY < back.textView!.frame.height - 1, "back where you were reading")
+        TranscriptTextController.places = [:]
+    }
 }

@@ -49,6 +49,9 @@ struct TranscriptContent {
     var queuedImages: [String: [NSImage]] = [:]
     /// A session Deck runs: its tasks that are, or were, in the background, by the tool call that started them.
     var tasks: [String: DeckTask] = [:]
+    /// How many messages you've sent from Deck in this conversation. Each one jumps to the bottom
+    /// and follows Claude's reply, however it shows (sending, queued, held while Claude works).
+    var sends = 0
 
     /// The pictures attached to queued message `text`: by its text, or by how it starts (a session Deck
     /// runs adds the paths of files it couldn't attach after your text).
@@ -148,7 +151,8 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
     private var lastSignature = ""
     /// True while you're at the bottom; new content keeps you there. Scrolling up turns it off.
     private var pinned = true
-    private var outgoingCount = 0
+    /// `sends` when last rendered; nil until the first render, so an earlier send doesn't count.
+    private var sendsSeen: Int?
     private var focused: String?
 
     /// Which conversation this is (the session id), so your reading place survives switching away.
@@ -217,16 +221,22 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
 
     func render(force: Bool) {
         guard let tv = textView, let content, tv.columnWidth > 100 else { return }
-        // Sending a message always jumps to the bottom, even if you'd scrolled up to read.
-        if content.outgoing.count > outgoingCount { pinned = true }
+        // Sending a message always jumps to the bottom, even if you'd scrolled up to read, and
+        // forgets where you were, so coming back to the conversation follows the reply too.
+        let sent = content.sends > (sendsSeen ?? content.sends)
+        sendsSeen = content.sends
+        if sent {
+            pinned = true
+            anchored = false
+            if let placeKey { Self.places[placeKey] = nil }
+        }
         // Back from a message opened by search: follow the latest again.
         if content.focus == nil, focused != nil {
             focused = nil
             pinned = true
         }
-        outgoingCount = content.outgoing.count
         let signature = content.signature + "|\(expanded.sorted().joined())|\(Int(tv.columnWidth))"
-        if !force && signature == lastSignature { return }
+        if !force && !sent && signature == lastSignature { return }
         lastSignature = signature
 
         let scroll = tv.enclosingScrollView

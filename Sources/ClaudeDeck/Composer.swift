@@ -144,6 +144,7 @@ struct Composer: View {
         let held = session.isDeckRun && session.status == .busy
         // Queued, a message is only its text: its pictures are kept here for the queued bubble.
         if held || session.status == .busy { model.rememberImages(thumbs, for: message) }
+        if held { model.noteSent() }
         let outgoingId: UUID? = held ? nil : model.addOutgoing(text: message, images: thumbs, whileBusy: session.status == .busy)
         draft = ""
         attachments = []

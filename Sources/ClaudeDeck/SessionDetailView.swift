@@ -100,10 +100,17 @@ final class TranscriptModel {
         while queuedImageOrder.count > 20 { queuedImages[queuedImageOrder.removeFirst()] = nil }
     }
 
+    /// How many messages you've sent here; the transcript jumps to the bottom on each.
+    private(set) var sends = 0
+
+    /// A message you sent, however it shows: the transcript jumps to the bottom and follows the reply.
+    func noteSent() { sends += 1 }
+
     /// `whileBusy`: Claude is already working, so the message just queues; the current turn goes on.
     func addOutgoing(text: String, images: [NSImage], whileBusy: Bool = false, timeout: TimeInterval = 20) -> UUID {
         let o = OutgoingMessage(text: text, images: images, timeout: timeout)
         outgoing.append(o)
+        noteSent()
         if whileBusy { return o.id }
         awaitingPickup = true
         if turnStart == nil { turnStart = o.sentAt }

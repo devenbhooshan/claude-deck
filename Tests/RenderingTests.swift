@@ -329,7 +329,9 @@ func textViewTests() {
         expectEqual(clip.bounds.origin.y, 0)
         expectEqual(tv.selectedRange(), NSRange(location: 0, length: 3))
         // Sending a message jumps back to the bottom.
-        ctl.content = content([.tools(calls)], outgoing: [OutgoingMessage(text: "hi", images: [])])
+        var sent = content([.tools(calls)], outgoing: [OutgoingMessage(text: "hi", images: [])])
+        sent.sends = 1
+        ctl.content = sent
         ctl.render(force: false)
         expect(clip.bounds.maxY >= tv.frame.height - 1)
         RunLoop.main.run(until: Date().addingTimeInterval(0.25)) // delayed re-pins
