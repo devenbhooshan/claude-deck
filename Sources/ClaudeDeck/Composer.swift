@@ -19,11 +19,12 @@ struct Composer: View {
     private var promptOpen: Bool { session.status == .waiting }
 
     var body: some View {
-        MessageBox(draft: $draft, attachments: $attachments, draftKey: session.sessionId, placeholder: placeholder,
+        MessageBox(draft: $draft, attachments: $attachments, draftKey: session.sessionId, historyKey: session.sessionId,
+                   placeholder: placeholder,
                    canSend: !promptOpen || routed != nil,
                    commands: snippets.library.commands(for: session.sessionId) + toolbox.commands, mentions: mentions,
                    routedTo: routed?.displayTitle,
-                   hint: "↩ send · ⇧↩ or ⌘↩ new line · / commands · @session to send elsewhere · paste or drop files",
+                   hint: "↩ send · ⇧↩ or ⌘↩ new line · ↑ or ⌃R past messages · / commands · @session to send elsewhere · paste or drop files",
                    sendHelp: routed.map { "Send to \($0.displayTitle) (↩)" } ?? (promptOpen ? "Answer the prompt first" : "Send (↩)"),
                    refocus: refocus, takesMenuCommands: true,
                    standing: snippets.library.standing(for: session.sessionId).map(\.name),
@@ -175,6 +176,8 @@ struct MessageBox<Footer: View>: View {
     @Binding var draft: String
     @Binding var attachments: [Attachment]
     let draftKey: String
+    /// Where sent messages are kept for ↑/↓, ⌥↑/⌥↓ and ⌃R; nil for boxes without history (cards).
+    var historyKey: String? = nil
     let placeholder: String
     /// False while Claude can't take a message (a dialog is open, a run is working).
     var canSend = true
@@ -206,24 +209,31 @@ struct MessageBox<Footer: View>: View {
     @State private var menuDismissedFor: String?
     /// A short note shown above the box ("No screenshots in ~/Desktop"), cleared after a moment.
     @State private var notice: String?
+    /// ↑/↓ through past messages, and the text put in by the last step (so it isn't taken as typing).
+    @State private var browser = HistoryBrowser()
+    @State private var recalled: String?
+    /// ⌃R: searching past messages, with the box holding the search text meanwhile.
+    @State private var search: HistorySearch?
     @FocusState private var focused: Bool
 
     /// Commands matching what's typed after "/", or none when the menu shouldn't show.
     private var menuItems: [SlashCommand] {
-        guard focused, menuDismissedFor != draft else { return [] }
+        guard focused, search == nil, menuDismissedFor != draft else { return [] }
         if let q = SessionAddress.query(in: draft) { return CommandCatalog.matches(q, in: mentions) }
         guard !commands.isEmpty, let q = CommandCatalog.query(in: draft) else { return [] }
         return CommandCatalog.matches(q, in: commands)
     }
 
     private var sendable: Bool {
-        canSend && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+        canSend && search == nil && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
     }
 
     var body: some View {
         // The "/" menu sits directly above the message box, in the layout, so it never overlaps it.
         VStack(spacing: 8) {
-            if !menuItems.isEmpty {
+            if let search {
+                HistoryMenu(items: search.matches(draft), selected: search.selected, query: draft) { finishSearch($0) }
+            } else if !menuItems.isEmpty {
                 SlashMenu(items: menuItems, selected: min(menuIndex, menuItems.count - 1)) { accept($0) }
             }
             if let routedTo {
@@ -282,8 +292,18 @@ struct MessageBox<Footer: View>: View {
         // change (a snippet added while the box is open); otherwise ↩ would pick from the old menu.
         .onChange(of: commands) { installKeyMonitor() }
         .onChange(of: mentions) { installKeyMonitor() }
+        .onChange(of: historyKey) {
+            browser.reset()
+            search = nil
+            installKeyMonitor()
+        }
         .onChange(of: draft) { before, after in
             menuIndex = 0
+            // While searching the box holds the search, which isn't a draft.
+            if search != nil { search?.selected = 0; return }
+            // Typing over a recalled message makes it your own text again.
+            if after != recalled { browser.reset() }
+            recalled = nil
             // Pasted or typed past the limit: the text becomes an attached file, like a chat app.
             if attachLongText(after) { return }
             // Dropping a file on the text types its path: attach the file instead. (Never while
@@ -335,7 +355,7 @@ struct MessageBox<Footer: View>: View {
                 .foregroundStyle(.secondary)
                 .help("Attach images or files (you can also paste or drop them; ⌥⌘V attaches your latest screenshot)")
 
-                TextField(placeholder, text: $draft, axis: .vertical)
+                TextField(search == nil ? placeholder : "Search messages you've sent…", text: $draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.body)
                     .lineLimit(1...10)
@@ -372,6 +392,8 @@ struct MessageBox<Footer: View>: View {
     private func send() {
         guard sendable else { return }
         _ = rescueScreenshots()
+        if let historyKey { MessageHistory.record(draft, for: historyKey) }
+        browser.reset()
         onSend()
     }
 
@@ -435,6 +457,7 @@ struct MessageBox<Footer: View>: View {
                 default: break
                 }
             }
+            if let handled = handleHistoryKey(event, mods: mods) { return handled ? nil : event }
             // ⌘↩ and ⇧↩ add a new line at the cursor (↩ sends, ⌥↩ is the field's own new line).
             if (event.keyCode == 36 || event.keyCode == 76) && (mods == .command || mods == .shift) {
                 NSApp.sendAction(#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)), to: nil, from: nil)
@@ -464,6 +487,80 @@ struct MessageBox<Footer: View>: View {
                 return nil
             }
             return event
+        }
+    }
+
+    /// Past messages: ↑ on the first line (or in an empty box) and ↓ on the last, ⌥↑/⌥↓ anywhere,
+    /// and ⌃R to search; while searching, ↑/↓ pick, ↩ or Tab takes, Esc puts your text back.
+    /// True if the key was used, false to let the text field have it, nil if it isn't a history key.
+    private func handleHistoryKey(_ event: NSEvent, mods: NSEvent.ModifierFlags) -> Bool? {
+        guard let historyKey else { return nil }
+        let up = event.keyCode == 126, down = event.keyCode == 125
+        let ctrlR = mods == .control && event.charactersIgnoringModifiers == "r"
+        if var s = search {
+            let found = s.matches(draft)
+            if mods.isEmpty && (up || down) {
+                s.selected = max(0, min(s.selected + (down ? 1 : -1), found.count - 1))
+            } else if ctrlR {
+                s.selected = max(0, min(s.selected + 1, found.count - 1))  // ⌃R again: the next older match
+            } else if mods.isEmpty && [36, 76, 48].contains(event.keyCode) {
+                finishSearch(found.indices.contains(s.selected) ? found[s.selected] : nil)
+                return true
+            } else if (mods.isEmpty && event.keyCode == 53) || (mods == .control && event.charactersIgnoringModifiers == "g") {
+                finishSearch(nil)
+                return true
+            } else {
+                return nil
+            }
+            search = s
+            return true
+        }
+        if ctrlR {
+            search = HistorySearch(saved: draft, entries: MessageHistory.entries(for: historyKey))
+            draft = ""
+            return true
+        }
+        guard up || down, mods.isEmpty || mods == .option else { return nil }
+        let editor = NSApp.keyWindow?.firstResponder as? NSTextView
+        if mods.isEmpty {
+            guard let editor else { return nil }
+            let selection = editor.selectedRange()
+            let atEdge = up ? HistoryKeys.recallsOlder(editor.string, selection: selection)
+                            : HistoryKeys.recallsNewer(editor.string, selection: selection)
+            guard atEdge && onVisualEdge(editor, top: up) else { return false }
+        }
+        let entries = MessageHistory.entries(for: historyKey)
+        guard let text = up ? browser.older(in: entries, current: draft) : browser.newer(in: entries) else {
+            return mods == .option  // nothing further: ⌥↑/⌥↓ do nothing, a plain arrow moves the cursor
+        }
+        put(text, caret: HistoryKeys.caret(in: text, older: up))
+        return true
+    }
+
+    /// A long first or last line wraps: ↑/↓ recall only from its top or bottom row, as in the CLI.
+    private func onVisualEdge(_ editor: NSTextView, top: Bool) -> Bool {
+        let length = (editor.string as NSString).length
+        let caret = editor.firstRect(forCharacterRange: NSRange(location: min(editor.selectedRange().location, length), length: 0), actualRange: nil)
+        let edge = editor.firstRect(forCharacterRange: NSRange(location: top ? 0 : length, length: 0), actualRange: nil)
+        return abs(caret.midY - edge.midY) < max(caret.height, 2) / 2
+    }
+
+    private func finishSearch(_ pick: String?) {
+        guard let s = search else { return }
+        search = nil
+        browser.reset()
+        let text = pick ?? s.saved
+        put(text, caret: (text as NSString).length)
+    }
+
+    /// Puts a past message (or your own text back) in the box, with the cursor at `caret`.
+    private func put(_ text: String, caret: Int) {
+        recalled = text
+        menuDismissedFor = text  // a recalled "/command" doesn't open the "/" menu
+        draft = text
+        DispatchQueue.main.async {
+            guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView else { return }
+            editor.setSelectedRange(NSRange(location: min(caret, (editor.string as NSString).length), length: 0))
         }
     }
 
@@ -606,6 +703,64 @@ private struct Thumbnail: View {
     private var size: String? {
         guard let bytes = (try? attachment.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { return nil }
         return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+}
+
+/// ⌃R in the message box: what's being searched for and which match is picked.
+struct HistorySearch {
+    /// The box's text before searching, put back by Esc.
+    let saved: String
+    let entries: [String]
+    var selected = 0
+
+    func matches(_ query: String) -> [String] { MessageHistory.matches(query, in: entries) }
+}
+
+/// ⌃R's matches, newest first, above the message box where the "/" menu goes.
+struct HistoryMenu: View {
+    let items: [String]
+    let selected: Int
+    let query: String
+    let pick: (String) -> Void
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 1) {
+                    Text("Sent messages · ↑↓ or ⌃R to pick · ↩ use · esc cancel")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10).padding(.top, 2)
+                    if items.isEmpty {
+                        Text(query.isEmpty ? "No messages sent from here yet" : "No sent messages contain “\(query)”")
+                            .font(.callout).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                    }
+                    ForEach(Array(items.enumerated()), id: \.offset) { i, item in
+                        Button { pick(item) } label: {
+                            Text(item.replacingOccurrences(of: "\n", with: " ⏎ "))
+                                .font(.callout)
+                                .lineLimit(2)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous)
+                                    .fill(i == selected ? Theme.accent.opacity(0.16) : .clear))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.deckPlain)
+                        .id(i)
+                    }
+                }
+                .padding(6)
+            }
+            .frame(maxHeight: 280)
+            .fixedSize(horizontal: false, vertical: true)
+            .onChange(of: selected) { proxy.scrollTo(selected) }
+        }
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous).fill(.regularMaterial)
+            .shadow(color: .black.opacity(0.15), radius: 14, y: 4))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
     }
 }
 
