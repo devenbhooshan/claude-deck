@@ -253,24 +253,28 @@ struct SessionDetailView: View {
                            } : nil)
                 .padding(.trailing, boardInset)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { conversationWidth = $0 }
-                .overlay(alignment: .bottom) {
-                    if let ask = TerminalHub.shared.asks.first(where: { $0.sessionId == session.sessionId }) {
-                        TerminalAskCard(ask: ask)
-                            .id(ask.id)
-                            .padding(.horizontal, 20).padding(.bottom, 12)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    } else if session.status == .waiting && !store.isAnswered(session), let ask = deckRunAsk, ask.kind != .tool {
-                        DeckRunPromptCard(session: session, ask: ask)
-                            .id(ask.requestId)
-                            .padding(.horizontal, 20).padding(.bottom, 12)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    } else if session.status == .waiting && !store.isAnswered(session) {
-                        PendingCard(session: session,
-                                    tool: session.pendingTool.map { ($0.name, $0.summary) },
-                                    diff: session.pendingTool?.diff,
-                                    perform: act, respond: { store.respond(session, key: $0) })
-                            .padding(.horizontal, 20).padding(.bottom, 12)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                // A prompt waiting for you takes its own space under the conversation, rather than being
+                // drawn over its last lines; the transcript gets shorter and stays on its last message.
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    VStack(spacing: 0) {
+                        if let ask = TerminalHub.shared.asks.first(where: { $0.sessionId == session.sessionId }) {
+                            TerminalAskCard(ask: ask)
+                                .id(ask.id)
+                                .padding(.horizontal, 20).padding(.bottom, 12)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        } else if session.status == .waiting && !store.isAnswered(session), let ask = deckRunAsk, ask.kind != .tool {
+                            DeckRunPromptCard(session: session, ask: ask)
+                                .id(ask.requestId)
+                                .padding(.horizontal, 20).padding(.bottom, 12)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        } else if session.status == .waiting && !store.isAnswered(session) {
+                            PendingCard(session: session,
+                                        tool: session.pendingTool.map { ($0.name, $0.summary) },
+                                        diff: session.pendingTool?.diff,
+                                        perform: act, respond: { store.respond(session, key: $0) })
+                                .padding(.horizontal, 20).padding(.bottom, 12)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
                     }
                 }
                 .overlay(alignment: .topTrailing) {

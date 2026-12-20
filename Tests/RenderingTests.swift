@@ -384,6 +384,23 @@ func textViewTests() {
         expect(clip.bounds.maxY >= tv.frame.height - 1, "bottom visible after growing")
         RunLoop.main.run(until: Date().addingTimeInterval(0.25)) // delayed re-pins
     }
+    test("controller: a prompt card's space under the conversation keeps its last message in view") {
+        // A waiting prompt takes its own space (it used to be drawn over the last lines): the
+        // transcript gets shorter by the card's height, then back when it's answered.
+        let ctl = TranscriptTextController(openURL: { _ in false })
+        let scroll = ctl.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+        scroll.tile()
+        let tv = ctl.textView!
+        ctl.content = content((0..<60).map { .item(item(.assistant("reply \($0)"))) })
+        ctl.render(force: false)
+        let clip = scroll.contentView
+        for height in [600.0 - 320, 600] { // a permission card with a diff, then answered
+            scroll.frame = NSRect(x: 0, y: 0, width: 900, height: height)
+            scroll.tile()
+            expect(clip.bounds.maxY >= tv.frame.height - 1, "last message visible at height \(height)")
+        }
+    }
     test("message box placeholders fit on one line in the narrowest box") {
         // About 300pt: the window's minimum width less the widest sidebar, the box's buttons and padding.
         for status in [SessionStatus.busy, .waiting, .idle, .background, .ended] {
