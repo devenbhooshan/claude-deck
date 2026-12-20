@@ -88,13 +88,7 @@ struct Composer: View {
         }
     }
 
-    private var placeholder: String {
-        switch session.status {
-        case .busy: "Message Claude — it'll be queued until the current step finishes"
-        case .waiting: "Answer the prompt above first…"
-        default: "Message Claude…"
-        }
-    }
+    private var placeholder: String { ComposerText.placeholder(session.status) }
 
     private func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)

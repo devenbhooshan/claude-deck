@@ -384,6 +384,16 @@ func textViewTests() {
         expect(clip.bounds.maxY >= tv.frame.height - 1, "bottom visible after growing")
         RunLoop.main.run(until: Date().addingTimeInterval(0.25)) // delayed re-pins
     }
+    test("message box placeholders fit on one line in the narrowest box") {
+        // About 300pt: the window's minimum width less the widest sidebar, the box's buttons and padding.
+        for status in [SessionStatus.busy, .waiting, .idle, .background, .ended] {
+            let text = ComposerText.placeholder(status)
+            expect(ComposerText.width(text) < 240, "\"\(text)\" is \(ComposerText.width(text))pt")
+        }
+        expectEqual(ComposerText.placeholder(.busy), "Queued until this step finishes")
+        expectEqual(ComposerText.placeholder(.waiting), "Answer the prompt above first…")
+        expectEqual(ComposerText.placeholder(.idle), "Message Claude…")
+    }
     test("controller without a scroll view") {
         let ctl = TranscriptTextController(openURL: { _ in false })
         let tv = ColumnTextView(frame: .zero)
