@@ -113,6 +113,9 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
         tv.delegate = self
 
         let scroll = PinnedScrollView()
+        // The visible height changed with no new content (the message box grew when the busy
+        // placeholder wrapped, a menu or the terminal drawer opened): keep the last message in view.
+        scroll.onHeightChange = { [weak self] in self?.keepBottom() }
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
@@ -206,6 +209,15 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
         pinned = false
         anchored = true
         return true
+    }
+
+    /// Back to the bottom if you were following it, without laying the text out again (only the
+    /// view's height changed). A place you'd scrolled up to read is left alone.
+    private func keepBottom() {
+        guard pinned, !anchored, let tv = textView, let scroll = tv.enclosingScrollView else { return }
+        let clip = scroll.contentView
+        clip.scroll(to: NSPoint(x: 0, y: max(0, tv.frame.height - clip.bounds.height)))
+        scroll.reflectScrolledClipView(clip)
     }
 
     /// Scrolls after the text view has resized to its laid-out text, so the last line is fully visible.
@@ -384,12 +396,21 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
 }
 /// Keeps the text view exactly as wide as the visible area, so the column can't drift off-screen.
 final class PinnedScrollView: NSScrollView {
+    /// Called when the visible height changes, e.g. the message box below grows or shrinks.
+    var onHeightChange: (() -> Void)?
+    private var lastHeight: CGFloat = 0
+
     override func tile() {
         super.tile()
         guard let doc = documentView else { return }
         let width = contentView.bounds.width
         if abs(doc.frame.width - width) > 0.5 {
             doc.setFrameSize(NSSize(width: width, height: doc.frame.height))
+        }
+        let height = contentView.bounds.height
+        if abs(height - lastHeight) > 0.5 {
+            lastHeight = height
+            onHeightChange?()
         }
     }
 }

@@ -347,6 +347,43 @@ func textViewTests() {
         expect(!ctl.textView(tv, clickedOnLink: "not a url", at: 0))
         tv.onColumnChange?()
     }
+    test("controller: the last message stays in view when the visible height shrinks") {
+        // While Claude works the message box's placeholder can wrap to a second line, and a
+        // multi-line draft, a menu or the terminal drawer also grow what's under the transcript.
+        let ctl = TranscriptTextController(openURL: { _ in false })
+        let scroll = ctl.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 900, height: 300)
+        scroll.tile()
+        let tv = ctl.textView!
+        let calls = (0..<40).map { ToolCall(id: "t\($0)", name: "Bash", summary: "cmd \($0)") }
+        ctl.content = content([.tools(calls)])
+        ctl.render(force: false)
+        let clip = scroll.contentView
+        expect(clip.bounds.maxY >= tv.frame.height - 1, "starts at the bottom")
+        for height in [283.0, 223.0] { // one wrapped placeholder line, then a taller box
+            scroll.frame = NSRect(x: 0, y: 0, width: 900, height: height)
+            scroll.tile()
+            expectEqual(clip.bounds.height, height)
+            expect(clip.bounds.maxY >= tv.frame.height - 1, "bottom still visible at height \(height)")
+        }
+        scroll.tile() // same height: nothing to do
+        expect(clip.bounds.maxY >= tv.frame.height - 1)
+        // Scrolled up to read: a shrink leaves your place alone.
+        clip.scroll(to: .zero); scroll.reflectScrolledClipView(clip)
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: scroll)
+        scroll.frame = NSRect(x: 0, y: 0, width: 900, height: 200)
+        scroll.tile()
+        expectEqual(clip.bounds.origin.y, 0)
+        // Growing back while following again keeps the bottom too.
+        var sent = content([.tools(calls)], outgoing: [OutgoingMessage(text: "hi", images: [])])
+        sent.sends = 1
+        ctl.content = sent
+        ctl.render(force: false)
+        scroll.frame = NSRect(x: 0, y: 0, width: 900, height: 320)
+        scroll.tile()
+        expect(clip.bounds.maxY >= tv.frame.height - 1, "bottom visible after growing")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25)) // delayed re-pins
+    }
     test("controller without a scroll view") {
         let ctl = TranscriptTextController(openURL: { _ in false })
         let tv = ColumnTextView(frame: .zero)
