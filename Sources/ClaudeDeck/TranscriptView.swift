@@ -140,9 +140,14 @@ struct TranscriptTextView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         if let scroller {
             scroller.controller = context.coordinator
-            // Reported while SwiftUI is updating this view (from render): set on the next pass.
-            context.coordinator.onAwayChange = { [weak scroller] away in
-                DispatchQueue.main.async { scroller?.away = away }
+            // Reported while SwiftUI is updating this view (from render): set on the next pass, from
+            // the controller's state then, so a change that's been undone since can't stick.
+            let coordinator = context.coordinator
+            coordinator.onAwayChange = { [weak scroller, weak coordinator] _ in
+                DispatchQueue.main.async {
+                    guard let scroller, let coordinator, scroller.away != coordinator.away else { return }
+                    scroller.away = coordinator.away
+                }
             }
         }
         return context.coordinator.makeScrollView()

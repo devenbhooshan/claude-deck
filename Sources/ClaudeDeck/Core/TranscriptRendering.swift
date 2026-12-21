@@ -137,6 +137,15 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
                                                    name: name, object: scroll)
         }
         tv.onColumnChange = { [weak self] in self?.render(force: true) }
+        // Whether the latest message is in view can change without a scroll of yours or a render:
+        // the text lays out (and its height settles) after render, and the clip view moves when the
+        // text gets shorter or the view taller. Check again whenever either happens.
+        tv.postsFrameChangedNotifications = true
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(TranscriptTextController.viewMoved),
+                                               name: NSView.frameDidChangeNotification, object: tv)
+        NotificationCenter.default.addObserver(self, selector: #selector(TranscriptTextController.viewMoved),
+                                               name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         return scroll
     }
 
@@ -227,10 +236,13 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
         updateAway()
     }
 
-    /// Away from the bottom: not following, and the bottom is further than isAtBottom's slack.
-    /// Tells the view only when it changes.
+    @objc func viewMoved() { updateAway() }
+
+    /// Away from the bottom: not following, and the end of the text is further below the view than
+    /// isAtBottom's slack. Measured on the laid-out text, not the text view's height, which lags
+    /// behind a render until layout catches up. Tells the view only when it changes.
     private func updateAway() {
-        let now = !pinned && !isAtBottom(textView?.enclosingScrollView)
+        let now = !pinned && !lastMessageInView()
         guard now != away else { return }
         away = now
         onAwayChange?(now)
@@ -349,6 +361,15 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
         guard !words.isEmpty, let re = try? NSRegularExpression(pattern: words.joined(separator: "\\s+"), options: [.caseInsensitive]) else { return nil }
         let r = re.rangeOfFirstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length))
         return r.location == NSNotFound ? nil : r
+    }
+
+    /// The end of the transcript's text is within isAtBottom's slack of the bottom of the view.
+    private func lastMessageInView() -> Bool {
+        guard let tv = textView, let scroll = tv.enclosingScrollView, let layout = tv.layoutManager,
+              let container = tv.textContainer else { return true }
+        layout.ensureLayout(for: container)
+        let end = layout.usedRect(for: container).maxY + tv.textContainerOrigin.y
+        return scroll.contentView.bounds.maxY >= end - 40
     }
 
     private func isAtBottom(_ scroll: NSScrollView?) -> Bool {

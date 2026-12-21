@@ -241,6 +241,62 @@ func historyTests() {
         expect(scroll2.contentView.bounds.maxY < back.textView!.frame.height - 1, "back where you were reading")
         TranscriptTextController.places = [:]
     }
+    test("transcript view: go to bottom hides once the latest message is in view, however it got there") {
+        TranscriptTextController.places = [:]
+        func content(_ count: Int, live: String? = nil, status: SessionStatus = .busy) -> TranscriptContent {
+            var c = TranscriptContent(blocks: (0..<count).map { .item(item(.assistant("message \($0)"), "m\($0)")) }, results: [:],
+                                      queued: [], outgoing: [], cwd: "", status: status, openToolId: nil, loaded: true)
+            c.live = live
+            return c
+        }
+        let ctl = TranscriptTextController(openURL: { _ in true })
+        var reported: [Bool] = []
+        ctl.onAwayChange = { reported.append($0) }
+        let scroll = ctl.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 900, height: 300)
+        scroll.tile()
+        // Claude's reply streaming in, long.
+        ctl.content = content(60, live: String(repeating: "streaming words ", count: 60))
+        ctl.render(force: false)
+        let clip = scroll.contentView
+        let tv = ctl.textView!
+        func scrollUp() {
+            clip.scroll(to: NSPoint(x: 0, y: tv.frame.height - clip.bounds.height - 150)); scroll.reflectScrolledClipView(clip)
+            ctl.userScrolled()
+        }
+        func lastLineInView() -> Bool {
+            let lm = tv.layoutManager!
+            return clip.bounds.maxY >= lm.usedRect(for: tv.textContainer!).maxY + tv.textContainerOrigin.y - 40
+        }
+        scrollUp()
+        expect(ctl.away)
+        // The reply lands as a shorter message and a new turn starts: the text gets shorter than
+        // where you'd scrolled, so the view ends up at the bottom with the last message showing.
+        // The text view's height only settles after the render, which used to leave the button up.
+        ctl.content = content(61, status: .idle)
+        ctl.render(force: false)
+        _ = waitUntil(0.3) { false }
+        expect(lastLineInView())
+        expect(!ctl.away, "last message in view: hidden")
+        expectEqual(reported, [true, false])
+        // Moved to the bottom by something other than your scrolling (no userScrolled): hidden too.
+        scrollUp()
+        expect(ctl.away)
+        clip.scroll(to: NSPoint(x: 0, y: tv.frame.height - clip.bounds.height)); scroll.reflectScrolledClipView(clip)
+        expect(!ctl.away)
+        // The view gets taller (a prompt card goes) and shows the end: hidden.
+        scrollUp()
+        expect(ctl.away)
+        scroll.frame.size.height = 500
+        scroll.tile()
+        expect(!ctl.away)
+        expectEqual(reported, [true, false, true, false, true, false])
+        // Still not following until you scroll or press the button: new messages bring it back.
+        ctl.content = content(70, status: .busy)
+        ctl.render(force: false)
+        expect(ctl.away, "the latest message went out of view again")
+        expect(!lastLineInView())
+    }
     test("transcript view: go to bottom shows when you scroll up, and takes you back") {
         TranscriptTextController.places = [:]
         func content(_ count: Int) -> TranscriptContent {
