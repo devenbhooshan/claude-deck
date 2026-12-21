@@ -241,4 +241,86 @@ func historyTests() {
         expect(scroll2.contentView.bounds.maxY < back.textView!.frame.height - 1, "back where you were reading")
         TranscriptTextController.places = [:]
     }
+    test("transcript view: go to bottom shows when you scroll up, and takes you back") {
+        TranscriptTextController.places = [:]
+        func content(_ count: Int) -> TranscriptContent {
+            TranscriptContent(blocks: (0..<count).map { .item(item(.assistant("message \($0)"), "m\($0)")) }, results: [:],
+                              queued: [], outgoing: [], cwd: "", status: .busy, openToolId: nil, loaded: true)
+        }
+        let ctl = TranscriptTextController(openURL: { _ in true })
+        ctl.placeKey = "s"
+        var reported: [Bool] = []
+        ctl.onAwayChange = { reported.append($0) }
+        let scroll = ctl.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 900, height: 300)
+        scroll.tile()
+        ctl.content = content(60)
+        ctl.render(force: false)
+        let clip = scroll.contentView
+        let tv = ctl.textView!
+        func atBottom() -> Bool { clip.bounds.maxY >= tv.frame.height - 1 }
+        func scrollTo(fromBottom gap: CGFloat) {
+            clip.scroll(to: NSPoint(x: 0, y: tv.frame.height - clip.bounds.height - gap)); scroll.reflectScrolledClipView(clip)
+            ctl.userScrolled()
+        }
+        expect(!ctl.away, "at the bottom: hidden")
+        expectEqual(reported, [])
+        // Within isAtBottom's slack still counts as the bottom: no button, still following.
+        scrollTo(fromBottom: 30)
+        expect(!ctl.away)
+        expectEqual(reported, [])
+        // Scrolled up: shown, once.
+        scrollTo(fromBottom: 400)
+        expect(ctl.away)
+        scrollTo(fromBottom: 500)
+        expectEqual(reported, [true])
+        // New messages while you read: still shown, and you stay where you were.
+        let reading = clip.bounds.minY
+        ctl.content = content(62)
+        ctl.render(force: false)
+        expectEqual(clip.bounds.minY, reading)
+        expect(ctl.away)
+        // A prompt card takes space under the conversation (it gets shorter): still away, not re-reported.
+        scroll.frame.size.height = 200
+        scroll.tile()
+        expect(ctl.away)
+        expectEqual(reported, [true])
+        // The button: to the last message, place forgotten, following new messages again.
+        expect(TranscriptTextController.places["s"] != nil)
+        ctl.goToBottom()
+        expect(atBottom(), "at the latest message")
+        expect(!ctl.away)
+        expectEqual(reported, [true, false])
+        expect(TranscriptTextController.places["s"] == nil, "forgets where you were")
+        ctl.content = content(64)
+        ctl.render(force: false)
+        expect(atBottom(), "follows new messages")
+        // The card goes and the conversation grows again: still at the bottom, still hidden.
+        scroll.frame.size.height = 300
+        scroll.tile()
+        expect(atBottom())
+        expectEqual(reported, [true, false])
+        // Scrolling back down yourself hides it too.
+        scrollTo(fromBottom: 400)
+        scrollTo(fromBottom: 0)
+        expectEqual(reported, [true, false, true, false])
+        // Opened from search: the message you searched for, with the way back to the latest.
+        var found = content(64)
+        found.focus = "message 3"
+        ctl.content = found
+        ctl.render(force: false)
+        expect(ctl.away, "a search result away from the bottom shows it")
+        // Back in a conversation you'd scrolled up in: shown straight away.
+        let back = TranscriptTextController(openURL: { _ in true })
+        back.placeKey = "s"
+        let scroll2 = back.makeScrollView()
+        scroll2.frame = NSRect(x: 0, y: 0, width: 900, height: 300)
+        scroll2.tile()
+        ctl.goToBottom()
+        scrollTo(fromBottom: 400)
+        back.content = content(64)
+        back.render(force: false)
+        expect(back.away, "restored place shows it")
+        TranscriptTextController.places = [:]
+    }
 }

@@ -144,6 +144,10 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
     var content: TranscriptContent?
     /// Called when you scroll to the top and there's earlier history to load.
     var onReachTop: (() -> Void)?
+    /// Called when the latest message goes out of view (true: show "go to bottom") or back in (false).
+    var onAwayChange: ((Bool) -> Void)?
+    /// You've scrolled up from the latest message and aren't following new ones.
+    private(set) var away = false
     var onRemoveQueued: ((String) -> Void)?
     /// A handoff card's Send (false) or Edit First (true).
     var onHandoff: ((Handoff, _ edit: Bool) -> Void)?
@@ -174,6 +178,7 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
         pinned = isAtBottom(scroll)
         anchored = false
         savePlace()
+        updateAway()
         if content?.hasEarlier == true, let scroll, scroll.contentView.bounds.minY < 300 { onReachTop?() }
     }
 
@@ -208,12 +213,33 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
         scroll.reflectScrolledClipView(scroll.contentView)
         pinned = false
         anchored = true
+        updateAway()
         return true
+    }
+
+    /// "Go to bottom": the latest message in view, following new ones again, and the place you'd
+    /// scrolled to forgotten (as a send does).
+    func goToBottom() {
+        pinned = true
+        anchored = false
+        if let placeKey { Self.places[placeKey] = nil }
+        scrollToBottom()
+        updateAway()
+    }
+
+    /// Away from the bottom: not following, and the bottom is further than isAtBottom's slack.
+    /// Tells the view only when it changes.
+    private func updateAway() {
+        let now = !pinned && !isAtBottom(textView?.enclosingScrollView)
+        guard now != away else { return }
+        away = now
+        onAwayChange?(now)
     }
 
     /// Back to the bottom if you were following it, without laying the text out again (only the
     /// view's height changed). A place you'd scrolled up to read is left alone.
     private func keepBottom() {
+        defer { updateAway() }
         guard pinned, !anchored, let tv = textView, let scroll = tv.enclosingScrollView else { return }
         let clip = scroll.contentView
         clip.scroll(to: NSPoint(x: 0, y: max(0, tv.frame.height - clip.bounds.height)))
@@ -313,6 +339,7 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
             }
             tv.showFindIndicator(for: range)
         }
+        updateAway()
     }
 
     /// The text you searched for: where a message starts in the rendered transcript (its first

@@ -27,6 +27,8 @@ struct TranscriptView: View {
     /// A session Deck runs: its tasks in (or done in) the background, for their tool cards, and their Stop.
     var deckTasks: [DeckTask] = []
     var onStopDeckTask: ((String) -> Void)? = nil
+    /// Whether you've scrolled up from the latest message, and the way back down.
+    @State private var scroller = TranscriptScroller()
 
     /// The last tool call, if it has no result yet. Older unresolved calls were interrupted.
     private var openTool: ToolCall? {
@@ -57,8 +59,19 @@ struct TranscriptView: View {
             tasks: Dictionary(deckTasks.compactMap { t in t.toolUseId.map { ($0, t) } }, uniquingKeysWith: { $1 }),
             sends: model.sends),
                            placeKey: placeKey, onReachTop: { model.loadEarlier() }, onRemoveQueued: onRemoveQueued,
-                           onStopTask: onStopDeckTask)
+                           onStopTask: onStopDeckTask, scroller: scroller)
             .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            // Over the transcript's own area, which ends above the Thinking/Stop row (below) and any
+            // prompt card (the session's inset): it never sits on the row, a card or the message box.
+            // Only shown when you're scrolled up, so the last message isn't in view to be covered.
+            .overlay(alignment: .bottom) {
+                if scroller.away {
+                    GoToBottomButton { scroller.goToBottom() }
+                        .padding(.bottom, 12)
+                        .transition(.scale(scale: 0.8).combined(with: .opacity))
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: scroller.away)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 // The row's space is always reserved, so the transcript never jumps when it appears;
                 // its contents fade in and out. Lined up with the reading column, under the last message.
@@ -117,6 +130,7 @@ struct TranscriptTextView: NSViewRepresentable {
     var onReachTop: (() -> Void)? = nil
     var onRemoveQueued: ((String) -> Void)? = nil
     var onStopTask: ((String) -> Void)? = nil
+    var scroller: TranscriptScroller? = nil
     @Environment(SessionStore.self) private var store
 
     func makeCoordinator() -> Coordinator {
@@ -124,7 +138,14 @@ struct TranscriptTextView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        context.coordinator.makeScrollView()
+        if let scroller {
+            scroller.controller = context.coordinator
+            // Reported while SwiftUI is updating this view (from render): set on the next pass.
+            context.coordinator.onAwayChange = { [weak scroller] away in
+                DispatchQueue.main.async { scroller?.away = away }
+            }
+        }
+        return context.coordinator.makeScrollView()
     }
 
     /// Take exactly the space offered. Without this SwiftUI sizes the view to the text's width,
@@ -146,6 +167,41 @@ struct TranscriptTextView: NSViewRepresentable {
     }
 
     final class Coordinator: TranscriptTextController {}
+}
+
+/// Links the transcript's text view to SwiftUI: whether the latest message is out of view, and
+/// going back to it.
+@Observable
+final class TranscriptScroller {
+    var away = false
+    @ObservationIgnored weak var controller: TranscriptTextController?
+
+    func goToBottom() {
+        controller?.goToBottom()
+        away = false
+    }
+}
+
+/// The round "↓" over the bottom of the conversation while you're scrolled up: back to the
+/// latest message, following new ones again.
+struct GoToBottomButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.down")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(.regularMaterial))
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.1)))
+                .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.deckPlain)
+        .help("Go to the latest message")
+        .accessibilityLabel("Go to bottom")
+    }
 }
 
 /// Shown while Claude is busy. The transcript only gets complete messages, so this
