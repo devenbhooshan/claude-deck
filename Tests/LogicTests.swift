@@ -88,6 +88,14 @@ func navTests() {
     test("sidebar order: running in fixed order (waiting doesn't move), then recent") {
         expectEqual(SessionNav.ordered(live: [b, w1], recent: [r]).map(\.id), ["b", "w1", "r"])
     }
+    test("Recent: closed shows only the selected row, open shows all") {
+        let r2 = session("r2", status: .ended, pid: nil)
+        expectEqual(SessionNav.shownRecent([r, r2], expanded: true, selected: nil).map(\.id), ["r", "r2"])
+        expectEqual(SessionNav.shownRecent([r, r2], expanded: false, selected: nil).map(\.id), [])
+        expectEqual(SessionNav.shownRecent([r, r2], expanded: false, selected: "r2").map(\.id), ["r2"])
+        expectEqual(SessionNav.shownRecent([r, r2], expanded: false, selected: "b").map(\.id), [])
+        expectEqual(SessionNav.recentExpandedKey, "sidebarRecentExpanded")
+    }
     test("step wraps both ways and starts at the ends") {
         let list = [w1, b, r]
         expectEqual(SessionNav.step(list, from: "w1", by: 1), "b")

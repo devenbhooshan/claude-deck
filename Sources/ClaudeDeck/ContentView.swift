@@ -5,6 +5,7 @@ struct ContentView: View {
     @Environment(ToolboxStore.self) private var toolbox
     @State private var newName = ""
     @State private var confirmHook = false
+    @AppStorage(SessionNav.recentExpandedKey) private var recentExpanded = false
 
     private var waiting: [Session] { store.live.filter { $0.status == .waiting } }
 
@@ -139,13 +140,24 @@ struct ContentView: View {
                         SectionHeader(title: "Background", count: nil, tint: nil)
                     }
                 }
+                // Closed sessions, folded into one row by default: click the header to open the list.
                 if !store.recent.isEmpty {
                     Section {
-                        ForEach(store.recent) { s in
+                        ForEach(SessionNav.shownRecent(store.recent, expanded: recentExpanded, selected: store.selectedId)) { s in
                             SessionRow(session: s).modifier(SelectableRow(id: s.id)).contextMenu { rowMenu(s) }
                         }
                     } header: {
-                        SectionHeader(title: "Recent", count: nil, tint: nil)
+                        Button { withAnimation(.snappy) { recentExpanded.toggle() } } label: {
+                            HStack(spacing: 6) {
+                                SectionHeader(title: "Recent", count: store.recent.count, tint: nil)
+                                Image(systemName: recentExpanded ? "chevron.down" : "chevron.right")
+                                    .font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
+                                Spacer()
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.deckPlain)
+                        .help(recentExpanded ? "Hide closed sessions" : "Show sessions closed in the last 7 days")
                     }
                 }
                 if !store.routines.routines.isEmpty {

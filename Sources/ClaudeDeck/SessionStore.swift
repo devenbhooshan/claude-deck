@@ -1024,7 +1024,11 @@ final class SessionStore {
     }
 
     func select(offset: Int) {
-        if let id = SessionNav.step(ordered, from: selectedId, by: offset) { selectedId = id }
+        // Only the rows the sidebar shows: a closed Recent section is stepped over.
+        let expanded = UserDefaults.standard.bool(forKey: SessionNav.recentExpandedKey)
+        let shown = SessionNav.shownRecent(recent, expanded: expanded, selected: selectedId)
+        let rows = SessionNav.ordered(live: live, recent: backgroundEnded + shown)
+        if let id = SessionNav.step(rows, from: selectedId, by: offset) { selectedId = id }
     }
 
     func selectNextWaiting() {

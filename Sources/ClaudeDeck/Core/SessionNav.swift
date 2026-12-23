@@ -12,6 +12,15 @@ enum SessionNav {
         live + recent
     }
 
+    /// The preference that remembers whether the sidebar's Recent section is open (closed by default).
+    static let recentExpandedKey = "sidebarRecentExpanded"
+
+    /// The Recent rows the sidebar shows: all of them when the section is open. Closed, only the
+    /// selected one, so a closed session opened from search or ⌥⌘↑/↓ is still shown and highlighted.
+    static func shownRecent(_ recent: [Session], expanded: Bool, selected: String?) -> [Session] {
+        expanded ? recent : recent.filter { $0.id == selected }
+    }
+
     /// Unique project folders, running sessions first, then recent, in order.
     static func projectFolders(live: [Session], recent: [Session]) -> [String] {
         var seen = Set<String>()
