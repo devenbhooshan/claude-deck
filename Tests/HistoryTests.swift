@@ -291,11 +291,79 @@ func historyTests() {
         scroll.tile()
         expect(!ctl.away)
         expectEqual(reported, [true, false, true, false, true, false])
-        // Still not following until you scroll or press the button: new messages bring it back.
+        // At the bottom with no button means following: new output scrolls into view.
         ctl.content = content(70, status: .busy)
         ctl.render(force: false)
-        expect(ctl.away, "the latest message went out of view again")
-        expect(!lastLineInView())
+        expect(!ctl.away)
+        expect(lastLineInView(), "new messages followed")
+        expectEqual(reported, [true, false, true, false, true, false])
+    }
+    test("transcript view: new output is followed once the latest message is back in view, however it got there") {
+        TranscriptTextController.places = [:]
+        func content(_ count: Int, live: String? = nil) -> TranscriptContent {
+            var c = TranscriptContent(blocks: (0..<count).map { .item(item(.assistant("message \($0)"), "m\($0)")) }, results: [:],
+                                      queued: [], outgoing: [], cwd: "", status: .busy, openToolId: nil, loaded: true)
+            c.live = live
+            return c
+        }
+        let ctl = TranscriptTextController(openURL: { _ in true })
+        ctl.placeKey = "s"
+        let scroll = ctl.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 900, height: 300)
+        scroll.tile()
+        let clip = scroll.contentView
+        let tv = ctl.textView!
+        func lastLineInView() -> Bool {
+            clip.bounds.maxY >= tv.layoutManager!.usedRect(for: tv.textContainer!).maxY + tv.textContainerOrigin.y - 1
+        }
+        func scrollUp() {
+            clip.scroll(to: NSPoint(x: 0, y: tv.frame.height - clip.bounds.height - 150)); scroll.reflectScrolledClipView(clip)
+            ctl.userScrolled()
+            expect(ctl.away, "scrolled up")
+        }
+        var count = 40
+        func arrives(_ why: String) {
+            count += 3
+            ctl.content = content(count)
+            ctl.render(force: false)
+            expect(lastLineInView(), "new output followed after \(why)")
+            expect(!ctl.away)
+        }
+        ctl.content = content(count)
+        ctl.render(force: false)
+        arrives("opening")
+        // A streamed reply lands as a shorter message: the text shrinks under where you'd scrolled.
+        scrollUp()
+        ctl.content = content(count, live: String(repeating: "streaming words ", count: 80))
+        ctl.render(force: false)
+        scrollUp()
+        ctl.content = content(count)
+        ctl.render(force: false)
+        _ = waitUntil(0.3) { false }
+        arrives("the text got shorter")
+        // Back down without a live scroll (keyboard, End, a wheel that doesn't track).
+        scrollUp()
+        expect(TranscriptTextController.places["s"] != nil)
+        clip.scroll(to: NSPoint(x: 0, y: tv.frame.height - clip.bounds.height)); scroll.reflectScrolledClipView(clip)
+        expect(TranscriptTextController.places["s"] == nil, "the place you'd scrolled to is forgotten")
+        arrives("scrolling down without a live scroll")
+        // The view gets taller (a prompt card goes) and shows the end.
+        scroll.frame.size.height = 200
+        scroll.tile()
+        scrollUp()
+        scroll.frame.size.height = 500
+        scroll.tile()
+        arrives("the view got taller")
+        // Scrolled up and still up: new output leaves you where you were reading.
+        scroll.frame.size.height = 300
+        scroll.tile()
+        scrollUp()
+        let reading = clip.bounds.minY
+        ctl.content = content(count + 3)
+        ctl.render(force: false)
+        expectEqual(clip.bounds.minY, reading)
+        expect(ctl.away)
+        TranscriptTextController.places = [:]
     }
     test("transcript view: go to bottom shows when you scroll up, and takes you back") {
         TranscriptTextController.places = [:]

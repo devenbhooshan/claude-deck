@@ -244,8 +244,17 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
     /// Away from the bottom: not following, and the end of the text is further below the view than
     /// isAtBottom's slack. Measured on the laid-out text, not the text view's height, which lags
     /// behind a render until layout catches up. Tells the view only when it changes.
+    ///
+    /// The latest message back in view, however it got there (the text got shorter, the view
+    /// taller, the keyboard, a scroll that isn't a live scroll): follow new output again. Only
+    /// your own scroll away turns following off, so the bottom with no ↓ always follows.
     private func updateAway() {
-        let now = !pinned && !lastMessageInView()
+        if !pinned, lastMessageInView() {
+            pinned = true
+            anchored = false
+            if let placeKey { Self.places[placeKey] = nil }
+        }
+        let now = !pinned
         guard now != away else { return }
         away = now
         onAwayChange?(now)
