@@ -260,3 +260,30 @@ func terminalMCPTests() {
         expectEqual(Array(args.suffix(4)), ["--mcp-config", config, "--allowedTools", "mcp__deck__terminal_run,mcp__deck__terminal_read,mcp__deck__preview_open"])
     }
 }
+
+func terminalRedrawTests() {
+    test("lines redrawn in place: cursor moves, erases, columns; trailing spaces dropped") {
+        var log = TerminalLog()
+        log.feed(Array(("\u{1B}]6973;C;claude;" + Data("railway login".utf8).base64EncodedString() + "\u{07}").utf8))
+        // As Railway draws it: the question, then it erases the hint and writes the answer.
+        log.feed(Array("> Open the browser? (Y/n)".utf8))
+        expectEqual(log.lastLine, "> Open the browser? (Y/n)")
+        log.feed(Array("\u{1B}[5D\u{1B}[KYes   \r\n".utf8))
+        log.feed(Array("abcdef\u{1B}[3G\u{1B}[1K|\u{1B}[2CX\r\n".utf8))   // to column 3, erase to there, skip right
+        log.feed(Array("gone\u{1B}[2K\r\n".utf8))                              // whole line erased
+        log.feed(Array("x\u{1B}[3Cy\u{1B}[s\u{1B}[?25h\r\n".utf8))             // padding; sequences that don't change text
+        log.feed(Array("\u{1B}]6973;D;0\u{07}".utf8))
+        expectEqual(log.blocks[0].output, "> Open the browser? Yes\n  |deX\n\nx   y")
+    }
+    test("a prompt still waiting is part of what Claude reads") {
+        let b = TerminalBlock(id: 1, command: "railway login", by: .claude, startedAt: Date())
+        expect(TerminalReport.text(b, waitingForYou: true, line: "> Open the browser? (Y/n) ").hasSuffix("Output:\n> Open the browser? (Y/n)"))
+        var more = b
+        more.output = "Starting"
+        expect(TerminalReport.text(more, waitingForYou: true, line: "Name:").hasSuffix("Starting\nName:"))
+        more.exitCode = 0
+        more.endedAt = Date()
+        expect(!TerminalReport.text(more, waitingForYou: false, line: "stale").contains("stale"))
+        expect(TerminalReport.text(b, waitingForYou: true, line: "   ").hasSuffix("(no output yet)"))
+    }
+}

@@ -378,7 +378,7 @@ final class TerminalHub {
             try? await Task.sleep(for: .milliseconds(100))
         }
         guard let b = block() else { return "That command is gone from the terminal." }
-        return TerminalReport.text(b, waitingForYou: !b.finished && t.waitingForYou)
+        return TerminalReport.text(b, waitingForYou: !b.finished && t.waitingForYou, line: t.log.lastLine)
     }
 
     /// Claude Code's Bash deny rules from every settings file that applies in `cwd`.

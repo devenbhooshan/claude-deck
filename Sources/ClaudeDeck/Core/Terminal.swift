@@ -111,6 +111,10 @@ struct TerminalLog {
             if b == 0x1B {
                 guard let (length, osc) = Self.escape(in: pending, at: i) else { break } // incomplete: wait for more
                 if let osc { mark(osc, now: now) }
+                // Cursor moves and erases redraw a line in place (prompts that rewrite themselves).
+                if pending[i + 1] == 0x5B {
+                    csi(String(decoding: pending[(i + 2)..<(i + length - 1)], as: UTF8.self), final: pending[i + length - 1])
+                }
                 i += length
                 continue
             }
@@ -231,7 +235,26 @@ struct TerminalLog {
         }
     }
 
+    /// The CSI sequences that change a line's text: cursor left/right/to a column, erase in line.
+    private mutating func csi(_ params: String, final: UInt8) {
+        let n = Int(params.split(separator: ";").first ?? "") ?? 0
+        switch final {
+        case 0x44: cursor = max(0, cursor - max(n, 1))      // D: left
+        case 0x43: cursor += max(n, 1)                      // C: right
+        case 0x47: cursor = max(n, 1) - 1                   // G: to column
+        case 0x4B:                                          // K: erase in line
+            switch n {
+            case 1: for k in 0..<min(cursor + 1, line.count) { line[k] = " " }
+            case 2: line = []
+            default: line = Array(line.prefix(cursor))
+            }
+        default: return
+        }
+        lastLine = String(line)
+    }
+
     private mutating func put(_ c: Character) {
+        while line.count < cursor { line.append(" ") }
         if cursor < line.count { line[cursor] = c } else { line.append(c) }
         cursor += 1
         lastLine = String(line)
@@ -239,7 +262,9 @@ struct TerminalLog {
 
     private mutating func finishLine() {
         guard !line.isEmpty || cursor > 0 || current != nil else { return }
-        let text = String(line)
+        // Trailing spaces (padding, cleared cells) aren't output.
+        var text = String(line)
+        while let last = text.last, last == " " || last == "\t" { text.removeLast() }
         line = []
         cursor = 0
         lastLine = ""
@@ -347,7 +372,8 @@ enum TerminalReport {
     /// Output Claude gets in one go: the end of anything longer.
     static let limit = 12_000
 
-    static func text(_ b: TerminalBlock, waitingForYou: Bool) -> String {
+    /// `line`: the line being written now (a prompt waiting for an answer has no line end yet).
+    static func text(_ b: TerminalBlock, waitingForYou: Bool, line: String = "") -> String {
         var out = "Command \(b.id) (\(b.by == .claude ? "run by Claude" : "run by the user")): \(b.command)\n"
         if let code = b.exitCode {
             out += "Finished, exit code \(code).\n"
@@ -356,7 +382,9 @@ enum TerminalReport {
         } else {
             out += "Still running. Check back with terminal_read.\n"
         }
-        let output = b.output.count > limit ? "… (earlier output cut)\n" + String(b.output.suffix(limit)) : b.output
+        var output = b.output.count > limit ? "… (earlier output cut)\n" + String(b.output.suffix(limit)) : b.output
+        let now = line.trimmingCharacters(in: .whitespaces)
+        if !b.finished && !now.isEmpty { output += (output.isEmpty ? "" : "\n") + now }
         out += output.isEmpty ? "(no output yet)" : "Output:\n" + output
         return out
     }

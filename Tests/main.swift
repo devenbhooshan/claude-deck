@@ -14,7 +14,7 @@ let suites: [(String, () -> Void)] = [
     ("Task board edits", taskBoardTests), ("Fleet digest", fleetDigestTests),
     ("Background agents", backgroundAgentTests), ("Daily budget", dailyBudgetTests), ("Session icons", sessionIconTests),
     ("Deck-run sessions", headlessTests), ("Deck-run list", deckRunTests), ("Deck-run surroundings", deckRunSurroundTests), ("Shell PATH", shellPathTests), ("Deck-run loading", deckRunLoaderTests), ("Permission modes", permissionModeTests), ("Office", officeTests), ("Office labels", officeLabelTests), ("Office movement", officeMovementTests),
-    ("Deck terminal", deckTerminalTests), ("Terminal MCP", terminalMCPTests), ("Working-on bar", workBarTests),
+    ("Deck terminal", deckTerminalTests), ("Terminal MCP", terminalMCPTests), ("Working-on bar", workBarTests), ("Terminal redraws", terminalRedrawTests),
 ]
 for (name, run) in suites {
     print("• \(name)")
