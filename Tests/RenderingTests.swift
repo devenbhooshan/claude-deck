@@ -34,7 +34,7 @@ func toolStyleTests() {
         expect(a.signature.hasPrefix("0||false||0|"))
         let call = ToolCall(id: "t", name: "Bash", summary: "ls")
         let b = content([.tools([call, call])], openToolId: "t")
-        expect(b.signature.contains("|2|") && b.signature.hasSuffix("t|true||0|-1|0|0|"))
+        expect(b.signature.contains("|2|") && b.signature.hasSuffix("t|true||0|?|-1|0|0|"))
         expect(content([.item(item(.assistant("x"), "i"))]).signature != a.signature)
     }
 }
@@ -518,11 +518,34 @@ func textViewTests() {
         expect(out.contains("✕ Close review-747, review-544") && out.contains("both merged") && out.contains("✕ Close solo"))
         expectEqual(Set(buttons(rendered).keys), ["Close 2 Sessions", "Close Session"])
         expect(!out.contains("Edit First"))
+        let solo = Handoff(target: "solo", text: "", closeSession: true)
         var c = content([.item(item(.assistant("```close-session solo\n```")))])
-        c.sentHandoffs = [Handoff(target: "solo", text: "", closeSession: true).key]
-        let closed = TranscriptRenderer(width: 700, cwd: "", expanded: [], sent: c.sentHandoffs).render(c)
+        c.sentHandoffs = [solo.closedRecord("solo")]
+        c.running = ["cos"]
+        func render(_ c: TranscriptContent) -> NSAttributedString {
+            TranscriptRenderer(width: 700, cwd: "", expanded: [], sent: c.sentHandoffs, running: c.running).render(c)
+        }
+        let closed = render(c)
         expectEqual(Set(buttons(closed).keys), ["✓ Closed solo"])
         draw(closed)
+        // A new session called solo: the same card (same text, same key) is a Close again, not done.
+        let before = c.signature
+        c.running = ["cos", "solo"]
+        expect(c.signature != before)  // redrawn when what's running changes
+        expectEqual(Set(buttons(render(c)).keys), ["Close Session"])
+        // Nothing running by that name, and this card never closed it: it says so, with no button.
+        c.sentHandoffs = []
+        c.running = ["cos"]
+        let missing = render(c)
+        expect(buttons(missing).isEmpty)
+        expect(missing.string.contains("No running session is called solo"))
+        var pair = content([.item(item(.assistant("```close-session a b\n```")))])
+        pair.running = []
+        expect(render(pair).string.contains("No running session has any of these names"))
+        // One of two closed, the other still running: Close is for the one left.
+        pair.running = ["b"]
+        pair.sentHandoffs = [Handoff(target: "a b", text: "", closeSession: true).closedRecord("a")]
+        expectEqual(Set(buttons(render(pair)).keys), ["Close Session"])
     }
 
     test("a tasks board renders as one line, not a code block") {

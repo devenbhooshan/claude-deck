@@ -162,6 +162,7 @@ struct TranscriptTextView: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         var content = content
         content.sentHandoffs = store.sentHandoffs
+        content.running = Handoff.running(store.live)
         context.coordinator.content = content
         context.coordinator.onHandoff = { [store] h, edit in edit ? store.editHandoff(h) : store.sendHandoff(h) }
         context.coordinator.placeKey = placeKey

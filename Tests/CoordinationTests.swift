@@ -25,6 +25,42 @@ func coordinationTests() {
         expectEqual(Handoff.receipt(for: [Handoff(target: "review-747 review-544", text: "", closeSession: true)]),
                     "[Claude Deck] I closed review-747, review-544. No need to reply.")
     }
+    test("a close card is closed only while nothing running has its name, never by its text alone") {
+        // shashank-review was closed by a card earlier; a new session took the name, and a new
+        // card with the same text (so the same key) asks to close it.
+        let h = Handoff(target: "shashank-review", text: "", closeSession: true)
+        let old = session("shashank-review", id: "old"), new = session("shashank-review", id: "new")
+        let cos = session("cos")
+        var cosWithCard = cos; cosWithCard.handoffs = [h]
+        let none = Set<String>()
+        expectEqual(h.closeState(running: Handoff.running([cos, old]), sent: none), .open(["shashank-review"]))
+        let sent: Set<String> = [h.closedRecord(old.displayTitle)]  // what close() records once the session ended
+        expectEqual(h.closedNames(sent: sent), ["shashank-review"])
+        expectEqual(h.closeState(running: Handoff.running([cos]), sent: sent), .closed(["shashank-review"]))
+        // The new session: the card can close it, it isn't shown as done, and it's in Needs You.
+        expectEqual(h.closeState(running: Handoff.running([cos, new]), sent: sent), .open(["shashank-review"]))
+        expectEqual(h.closeState(running: Handoff.running([cos, new]), sent: [h.key]), .open(["shashank-review"]))  // saved before this fix
+        expectEqual(Inbox.items(live: [cosWithCard, new], sent: sent, dismissed: []).map(\.id), ["handoff:cos:" + h.key])
+        expect(ClosePlan(h, live: [cos, new], source: cos, closed: h.closedNames(sent: sent)).ready.map(\.sessionId) == ["new"])
+        // Nothing running by that name, and this card closed none: it says so.
+        expectEqual(h.closeState(running: Handoff.running([cos, session("shashank-review", live: false)]), sent: none), .missing)
+        expect(Inbox.items(live: [cosWithCard], sent: none, dismissed: []).isEmpty)
+        expect(Inbox.items(live: [cosWithCard], sent: sent, dismissed: []).isEmpty)
+        // Not known what's running: only what's recorded counts.
+        expectEqual(h.closeState(running: nil, sent: none), .open(["shashank-review"]))
+        expectEqual(h.closeState(running: nil, sent: sent), .closed(["shashank-review"]))
+        // Two names, one closed and one still running (its end failed): Close is for the one left,
+        // and the closed one isn't a wrong name.
+        let two = Handoff(target: "a b", text: "", closeSession: true)
+        let half: Set<String> = [two.closedRecord("a")]
+        expectEqual(two.closeState(running: Handoff.running([session("b")]), sent: half), .open(["b"]))
+        let plan = ClosePlan(two, live: [cos, session("b")], source: cos, closed: two.closedNames(sent: half))
+        expect(plan.problems.isEmpty && plan.ready.map(\.displayTitle) == ["b"])
+        expectEqual(two.closeState(running: [], sent: half.union([two.closedRecord("B")])), .closed(["a", "b"]))
+        // Other cards still go by their key.
+        let msg = Handoff(target: "x", text: "hi")
+        expectEqual(Inbox.items(live: [{ var s = cos; s.handoffs = [msg]; return s }()], sent: [msg.key], dismissed: []).count, 0)
+    }
     test("what Close would do: refuses wrong names, holds busy sessions back") {
         let me = session("cos"), idle = session("review-747"), busy = session("review-544", status: .busy)
         let waiting = session("w", status: .waiting), bgTask = session("t", status: .background)

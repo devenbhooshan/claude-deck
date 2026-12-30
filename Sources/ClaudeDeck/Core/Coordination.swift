@@ -81,6 +81,43 @@ struct Handoff: Equatable, Hashable {
         (newSession ? "new\u{1}" : closeSession ? "close\u{1}" : "") + target.lowercased() + "\u{1}" + text
     }
 
+    /// What a close-session card shows. Its key is only its text, and a later card can say
+    /// exactly the same thing about a new session with the same name, so it's never "closed"
+    /// while a running session has one of its names: each name is recorded once that card's
+    /// Close has ended the session that had it (`closedRecord`).
+    enum CloseState: Equatable {
+        /// A running session has one of its names: Close ends it (these names).
+        case open([String])
+        /// Its Close ended these, and nothing running has its names now.
+        case closed([String])
+        /// No running session has any of its names, and this card closed none of them.
+        case missing
+    }
+
+    /// Recorded in "sent" once a close-session card's Close ended the session called `name`.
+    func closedRecord(_ name: String) -> String { "closed\u{2}" + key + "\u{2}" + SessionAddress.token(name) }
+
+    /// The names this card's Close ended. An entry saved before names were recorded (the bare key)
+    /// counts for all of them.
+    func closedNames(sent: Set<String>) -> [String] {
+        sent.contains(key) ? closeTargets : closeTargets.filter { sent.contains(closedRecord($0)) }
+    }
+
+    /// The @tokens of the running sessions, for `closeState`.
+    static func running(_ live: [Session]) -> Set<String> {
+        Set(live.filter(\.isLive).map { SessionAddress.token($0.displayTitle) })
+    }
+
+    /// `running`: the @tokens of running sessions, or nil when unknown (then only what's recorded counts).
+    func closeState(running: Set<String>?, sent: Set<String>) -> CloseState {
+        let closed = closedNames(sent: sent)
+        let open = closeTargets.filter { name in
+            running.map { $0.contains(SessionAddress.token(name)) } ?? !closed.contains(name)
+        }
+        if !open.isEmpty { return .open(open) }
+        return closed.isEmpty ? .missing : .closed(closed)
+    }
+
     /// The folder to start a new session in: its own (with `~` expanded), else `fallback`.
     func startFolder(home: String = NSHomeDirectory(), fallback: String) -> String {
         guard let folder else { return fallback }
@@ -113,11 +150,14 @@ struct ClosePlan: Equatable {
     /// Nothing is closed while any name is wrong, so a typo can't end the wrong set.
     var canClose: Bool { problems.isEmpty && !(ready.isEmpty && busy.isEmpty) }
 
-    init(_ h: Handoff, live: [Session], source: Session?) {
+    /// `closed`: names this card already ended (`Handoff.closedNames`). One that nothing running
+    /// has now is done, not wrong, so the rest of the card can still be closed.
+    init(_ h: Handoff, live: [Session], source: Session?, closed: [String] = []) {
         for name in h.closeTargets {
             let wanted = SessionAddress.token(name)
             let matches = live.filter { $0.isLive && SessionAddress.token($0.displayTitle) == wanted }
             guard let s = matches.first else {
+                if closed.contains(name) { continue }
                 problems.append("There's no running session called \u{201C}\(name)\u{201D}.")
                 continue
             }
@@ -255,9 +295,16 @@ enum Inbox {
         // An ended session that's running again (resumed) is no longer an error.
         let ended = failures.filter { !liveIds.contains($0.session.sessionId) && !dismissed.contains($0.key) }
             .map { Item.error($0.session, $0.text, key: $0.key) }
+        let running = Handoff.running(live)
         let byCoordinator = live.filter { $0.sessionId == coordinator } + live.filter { $0.sessionId != coordinator }
         let handoffs = byCoordinator.flatMap { s in
-            s.handoffs.filter { !sent.contains($0.key) && !dismissed.contains($0.key) }.map { Item.handoff(from: s, $0) }
+            s.handoffs.filter { h in
+                guard !dismissed.contains(h.key) else { return false }
+                // A close card waits while a running session has one of its names, and only then.
+                guard h.closeSession else { return !sent.contains(h.key) }
+                if case .open = h.closeState(running: running, sent: sent) { return true }
+                return false
+            }.map { Item.handoff(from: s, $0) }
         }
         let questions = live.compactMap { s -> Item? in
             guard s.status == .idle, let q = question(in: s), !dismissed.contains(questionKey(s)) else { return nil }

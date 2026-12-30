@@ -39,6 +39,9 @@ struct TranscriptContent {
     var hasEarlier = false
     /// Handoffs you've sent (their keys), shown as sent.
     var sentHandoffs: Set<String> = []
+    /// The @tokens of the running sessions (`Handoff.running`), so a close-session card shows
+    /// what Close would do now. Nil when unknown.
+    var running: Set<String>? = nil
     /// Claude's reply as it streams (a session Deck runs), shown after the transcript until the
     /// transcript has it.
     var live: String? = nil
@@ -64,7 +67,7 @@ struct TranscriptContent {
     /// Cheap fingerprint so the text is only rebuilt when something visible changed.
     var signature: String {
         "\(blocks.count)|\(blocks.first?.id ?? "")|\(hasEarlier)|\(blocks.last?.id ?? "")|\(lastToolCount)|\(results.count)|\(queued.joined(separator: "\u{1}"))|"
-            + "\(outgoing.map { "\($0.id)\($0.delivered)" }.joined())|\(status)|\(openToolId ?? "")|\(loaded)|\(focus ?? "")|\(sentHandoffs.count)|\(live?.count ?? -1)|\(policyAllowed.count)|\(queuedImages.count)"
+            + "\(outgoing.map { "\($0.id)\($0.delivered)" }.joined())|\(status)|\(openToolId ?? "")|\(loaded)|\(focus ?? "")|\(sentHandoffs.count)|\(running.map { $0.sorted().joined(separator: " ") } ?? "?")|\(live?.count ?? -1)|\(policyAllowed.count)|\(queuedImages.count)"
             + "|\(tasks.values.map { "\($0.id)\($0.state)\($0.backgrounded)" }.sorted().joined())"
     }
 
@@ -298,7 +301,7 @@ class TranscriptTextController: NSObject, NSTextViewDelegate {
         firstBlockId = content.blocks.first?.id
 
         let text = TranscriptRenderer(width: tv.columnWidth, cwd: content.cwd, expanded: expanded,
-                                      sent: content.sentHandoffs).render(content)
+                                      sent: content.sentHandoffs, running: content.running).render(content)
         tv.textStorage?.setAttributedString(text)
         if selection.length > 0, NSMaxRange(selection) <= text.length { tv.setSelectedRange(selection) }
 
@@ -545,6 +548,8 @@ struct TranscriptRenderer {
     let cwd: String
     let expanded: Set<String>
     var sent: Set<String> = []
+    /// See `TranscriptContent.running`.
+    var running: Set<String>? = nil
 
     private static let bodyFont = NSFont.systemFont(ofSize: 13.5)
     private static let monoFont = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -961,13 +966,23 @@ struct TranscriptRenderer {
             out.append(button)
             out.append(NSAttributedString(string: "  ", attributes: [.font: small, .paragraphStyle: actions]))
         }
-        let one = h.closeTargets.count == 1
-        if h.closeSession && sent.contains(h.key) {
-            action("✓ Closed \(names)", nil, tip: "You closed \(one ? "this session" : "these sessions")", kind: .done)
-            return out
-        } else if h.closeSession {
-            action(one ? "Close Session" : "Close \(h.closeTargets.count) Sessions", Self.handoffSend,
-                   tip: "End \(names), as End Session does. Deck asks first if one is working or waiting on you.", kind: .primary)
+        if h.closeSession {
+            switch h.closeState(running: running, sent: sent) {
+            case .open(let open):
+                let list = open.joined(separator: ", ")
+                action(open.count == 1 ? "Close Session" : "Close \(open.count) Sessions", Self.handoffSend,
+                       tip: "End \(list), as End Session does. Deck asks first if one is working or waiting on you.", kind: .primary)
+            case .closed(let closed):
+                action("✓ Closed \(closed.joined(separator: ", "))", nil,
+                       tip: "You closed \(closed.count == 1 ? "this session" : "these sessions")", kind: .done)
+            case .missing:
+                let one = h.closeTargets.count == 1
+                out.append(NSAttributedString(string: one ? "No running session is called \(names)"
+                                                          : "No running session has any of these names", attributes: [
+                    .font: small, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: actions,
+                    .toolTip: "Nothing to close: it may have ended already, or the name is different",
+                ]))
+            }
             return out
         } else if !h.isTypeable {
             out.append(NSAttributedString(string: "Deck won't type this: it would run as a command", attributes: [

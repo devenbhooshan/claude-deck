@@ -256,7 +256,7 @@ final class SessionStore {
     /// A close-session card's Close: refuses the whole card if any name is wrong, asks first if
     /// any session is busy, and otherwise ends them all.
     func requestClose(_ h: Handoff) {
-        let plan = ClosePlan(h, live: live, source: source(of: h))
+        let plan = ClosePlan(h, live: live, source: source(of: h), closed: h.closedNames(sent: sentHandoffs))
         guard plan.problems.isEmpty else {
             lastError = "Deck didn't close anything.\n" + plan.problems.joined(separator: "\n")
             return
@@ -273,7 +273,9 @@ final class SessionStore {
             for s in sessions where await endNow(s) { closed.append(s.displayTitle) }
             refresh()
             guard !closed.isEmpty else { return }
-            sentHandoffs.insert(h.key)
+            // By name, only for the sessions that ended: the card shows "Closed" from these, and
+            // only while nothing running has its names (a new session can take one later).
+            sentHandoffs.formUnion(closed.map(h.closedRecord))
             confirm(Handoff(target: closed.joined(separator: " "), text: h.text, closeSession: true), from: from)
             updateBadge()
         }

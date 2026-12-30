@@ -241,7 +241,7 @@ private struct HandoffActions: View {
 
     /// For a close-session card: what Close would do right now.
     private var plan: ClosePlan? {
-        handoff.closeSession ? ClosePlan(handoff, live: store.live, source: item?.session) : nil
+        handoff.closeSession ? ClosePlan(handoff, live: store.live, source: item?.session, closed: handoff.closedNames(sent: store.sentHandoffs)) : nil
     }
 
     var body: some View {
@@ -261,7 +261,8 @@ private struct HandoffActions: View {
         }
         HStack(spacing: 8) {
             if let plan {
-                let n = handoff.closeTargets.count
+                // Only what's still running: names this card already closed are done.
+                let n = plan.canClose ? plan.ready.count + plan.busy.count : handoff.closeTargets.count
                 Button(n == 1 ? "Close Session" : "Close \(n) Sessions") { store.sendHandoff(handoff) }
                     .buttonStyle(.deck(.primary))
                     .disabled(!plan.canClose)
