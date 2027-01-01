@@ -52,6 +52,8 @@ final class SessionStore {
     var renameTarget: Session?
     /// The session the Fork sheet is copying.
     var forkTarget: Session?
+    /// The command panel that's open (/mcp, /permissions…).
+    var commandPanel: PanelTarget?
     /// Forks Deck started, by id: the conversation they copied. Claude Code writes a fork's own
     /// file only once you send it something, so until then that's what it shows.
     private(set) var forkedFrom: [String: URL] = [:]
@@ -550,7 +552,7 @@ final class SessionStore {
     /// office's chat panel (for scripts/screenshots.py).
     func openFromArguments() {
         let args = CommandLine.arguments
-        guard args.contains("--open") || args.contains("--policies") else { return }
+        guard args.contains("--open") || args.contains("--policies") || args.contains("--deck-session") else { return }
         NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in
             if let i = args.firstIndex(of: "--open"), args.indices.contains(i + 1) { selectedId = args[i + 1] }
@@ -560,6 +562,32 @@ final class SessionStore {
         // The screenshot copy can draw its own window to a file, where screencapture isn't allowed.
         if Bundle.main.bundleIdentifier?.hasSuffix(".demo") == true, let i = args.firstIndex(of: "--snapshot"), args.indices.contains(i + 1) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 12) { Self.snapshot(to: args[i + 1]) }
+        }
+        // `--deck-session <folder>` starts a session in Deck there, and each `--type <text>` is then typed
+        // into its message box and sent, five seconds apart: a command's whole path, for trying it out.
+        if Bundle.main.bundleIdentifier?.hasSuffix(".demo") == true, let i = args.firstIndex(of: "--deck-session"), args.indices.contains(i + 1) {
+            // `--shots <folder>`: a picture 3 seconds after each, of the sheet if one is open.
+            let shots = args.firstIndex(of: "--shots").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+            let texts = args.indices.filter { args[$0] == "--type" && args.indices.contains($0 + 1) }.map { args[$0 + 1] }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
+                _ = startSession(in: args[i + 1], SessionLaunch(name: "demo"), inDeck: true, mode: .ask)
+                for (k, text) in texts.enumerated() {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4 + Double(k) * 5) { [self] in
+                        // "@click x y": a click in the open sheet, from its top left.
+                        let click = text.split(separator: " ").compactMap { Double($0) }
+                        if text.hasPrefix("@click "), click.count == 2 {
+                            Self.click(x: click[0], y: click[1])
+                        } else {
+                            commandPanel = nil
+                            composerInsert = text
+                        }
+                        if !text.hasPrefix("@") { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Self.pressReturn() } }
+                        if let shots {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 3.8) { Self.snapshot(to: "\(shots)/\(k).png", sheet: true) }
+                        }
+                    }
+                }
+            }
         }
         // And record frames (four a second, for about 24s) into a folder, for a short video.
         if Bundle.main.bundleIdentifier?.hasSuffix(".demo") == true, let i = args.firstIndex(of: "--frames"), args.indices.contains(i + 1) {
@@ -572,10 +600,29 @@ final class SessionStore {
         }
     }
 
+    private static func click(x: Double, y: Double) {
+        guard let main = NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible) else { return }
+        let window = main.attachedSheet ?? main
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            if let e = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: window.frame.height - y), modifierFlags: [],
+                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                                          eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.postEvent(e, atStart: false) }
+        }
+    }
+
+    private static func pressReturn() {
+        guard let window = NSApp.mainWindow ?? NSApp.windows.first(where: \.isVisible) else { return }
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            if let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                        windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                                        isARepeat: false, keyCode: 36) { NSApp.postEvent(e, atStart: false) }
+        }
+    }
+
     /// Draws the main window's content into a PNG (scripts/screenshots.py's `--snapshot`).
-    private static func snapshot(to path: String) {
-        guard let window = NSApp.windows.filter(\.isVisible).max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }),
-              let view = window.contentView else { return }
+    private static func snapshot(to path: String, sheet: Bool = false) {
+        guard let main = NSApp.windows.filter(\.isVisible).max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }),
+              case let window = sheet ? main.attachedSheet ?? main : main, let view = window.contentView else { return }
         // The window as it is on screen (an app may always capture its own windows); else drawn again,
         // which leaves out the sidebar's and toolbar's vibrancy.
         let rep: NSBitmapImageRep
@@ -775,6 +822,21 @@ final class SessionStore {
                 lastError = error.localizedDescription
                 refresh()
             }
+        }
+    }
+
+    /// `/cd`: carries the conversation on in another folder. Claude Code has no request for it, so the
+    /// session restarts there, in its place in the list.
+    func move(_ s: Session, to folder: String) {
+        guard restarting == nil else { lastError = "Another session is restarting. Try again in a moment."; return }
+        restarting = RestartTicket(session: s, at: Date())
+        HUD.show("Moving to \(Theme.shortPath(folder))", detail: s.displayTitle, symbol: "folder.fill", tint: Theme.accent)
+        Task {
+            do { try await DeckRunDriver.restart(s, in: folder) } catch {
+                restarting = nil
+                lastError = error.localizedDescription
+            }
+            refresh()
         }
     }
 

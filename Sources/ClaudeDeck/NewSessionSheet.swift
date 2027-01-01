@@ -59,7 +59,7 @@ struct NewSessionSheet: View {
                     .frame(width: 180)
                     Spacer()
                 }
-                .help("Deck: replies stream in as Claude writes, and prompts come to Deck. Ghostty: a terminal window, with its own features (Remote Control, /rewind, live command output)")
+                .help("Deck: replies stream in as Claude writes, and prompts come to Deck. Ghostty: a terminal window, with its own features (live command output, the status line)")
                 if inDeck {
                     HStack(alignment: .top, spacing: 10) {
                         Label("Mode", systemImage: "hand.raised")

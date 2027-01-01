@@ -14,6 +14,8 @@ struct SlashCommand: Identifiable, Equatable {
         case snippet
         /// Deck does it as soon as it's chosen (e.g. opens the Snippets sheet).
         case action
+        /// Claude Code has no way to run it in a session Deck runs.
+        case unavailable
     }
 
     let command: String      // "/review", "/frontend:design"
@@ -27,6 +29,7 @@ struct SlashCommand: Identifiable, Equatable {
 }
 
 enum CommandCatalog {
+    static let builtInSource = "Built-in"
     /// Claude Code's built-in commands that make sense to send from Deck.
     static let builtIns: [SlashCommand] = [
         ("/usage", "Plan usage limits (shown in Deck)", SlashCommand.Kind.deck),
@@ -47,7 +50,7 @@ enum CommandCatalog {
         ("/config", "Open settings", .terminal),
         ("/doctor", "Check the Claude Code installation", .terminal),
         ("/help", "Show help", .terminal),
-    ].map { SlashCommand(command: $0.0, description: $0.1, source: "Built-in", kind: $0.2) }
+    ].map { SlashCommand(command: $0.0, description: $0.1, source: builtInSource, kind: $0.2) }
 
     /// How to handle a message before sending it: built-ins by their kind (`/model sonnet`
     /// with an argument just switches, so it's sent), everything else is sent as-is.
@@ -58,26 +61,6 @@ enum CommandCatalog {
         guard let builtIn = builtIns.first(where: { $0.command == String(parts[0]) }) else { return .send }
         if builtIn.kind == .terminal && parts.count > 1 && builtIn.command == "/model" { return .send }
         return builtIn.kind
-    }
-
-    /// What a session Deck runs does with a message. Claude Code answers every command it can't run
-    /// without a terminal ("isn't available in this environment"), so all are sent, except the
-    /// two Deck has its own way of doing.
-    enum HeadlessAction: Equatable {
-        case send
-        /// `/exit`, `/quit`: End Session.
-        case end
-        /// `/resume`: Deck's own list of past sessions.
-        case history
-    }
-
-    static func headlessAction(of message: String) -> HeadlessAction {
-        let first = message.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ", maxSplits: 1).first.map(String.init)
-        switch first {
-        case "/exit", "/quit": return .end
-        case "/resume": return .history
-        default: return .send
-        }
     }
 
     /// Custom commands (project, then global, then plugins), then skills, then built-ins.

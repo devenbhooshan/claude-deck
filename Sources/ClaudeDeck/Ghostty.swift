@@ -132,7 +132,7 @@ enum Ghostty {
     /// while Claude is mid-step. Ghostty's `send key` has no arrow keys, so ↑ is typed as its escape
     /// sequence, passed in rather than written in the script, where AppleScript would reject `\x`.
     static func setRemoteControl(_ on: Bool, for session: Session) async throws {
-        if session.isDeckRun { throw DeckRunHost.Failure(message: "Remote Control needs a terminal. Move this session to Ghostty first (More ▸ Move to Ghostty).") }
+        if session.isDeckRun { return try await DeckRunDriver.setRemoteControl(on, for: session) }
         guard PromptGuard.canType(session.pid.flatMap(SessionLoader.record(pid:))) else { throw Failure.promptOpen }
         try await act(on: session, """
               perform action "text:/remote-control" on t

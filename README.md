@@ -64,9 +64,14 @@ Or build it yourself:
 - Plan usage at a glance: session % in the menu bar, and session / week bars in the sidebar and
   menu bar panel (refreshed every 5 minutes; click for details).
   Clicking a skill puts its `/command` in the message box.
-- Typing `/` lists every command (custom, skills, built-ins). Built-ins are handled by kind: most
-  are sent as typed (their output appears in the transcript); ones that open a menu (`/model`,
-  `/mcp`, `/config`…) bring the terminal forward; `/usage` (or ⇧⌘U) shows your plan limits in Deck.
+- Typing `/` lists every command (custom, skills, built-ins). In a Ghostty session, built-ins are typed into it, and ones
+  that open a menu (`/model`, `/mcp`, `/config`…) bring the terminal forward; `/usage` (or ⇧⌘U) shows your plan limits in Deck.
+- In a session Deck runs, Claude Code refuses its menu commands ("isn't available in this environment"), so Deck does them:
+  `/mcp` lists the servers, reconnects, signs in and turns them on or off (`/mcp reconnect <server>|all` does it directly), and
+  `/permissions`, `/rewind`, `/memory`, `/status`, `/hooks`, `/skills`, `/diff`, `/tasks`, `/model`, `/btw`, `/plan`, `/branch`,
+  `/fork`, `/add-dir`, `/cd`, `/copy`, `/export`, `/restart`, `/remote-control` and `/fast` work too. Account-wide screens
+  (`/login`, `/plugin`, `/theme`, `/sandbox`…) open in the terminal under the session. `/help` lists every command, how it
+  works there, and why the few that can't work don't. The table is `Core/DeckCommands.swift`.
 - Unsent messages and staged attachments are kept per session (in `~/Library/Application Support/ClaudeDeck/drafts.json`),
   so switching sessions or quitting Deck doesn't lose them; attachments a draft holds are never cleared from the cache.
 

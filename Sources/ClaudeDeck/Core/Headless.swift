@@ -249,6 +249,8 @@ enum HeadlessEvent: Equatable {
     case stopped(requestId: String, stillQueued: [String]?)
     /// A request Deck made (Background, stopping a task) failed: what to tell you.
     case requestFailed(String)
+    /// Its answer to one of Deck's requests (`HeadlessState.request`): JSON, or why it failed.
+    case reply(requestId: String, json: Data?, error: String?)
     /// Claude Code started a task (a command or agent of Claude's own, not one an agent started).
     case taskStarted(DeckTask)
     /// It moved a task to the background.
@@ -316,6 +318,14 @@ enum HeadlessEvent: Equatable {
             return .taken(uuid: uuid.lowercased())
         case "control_response":
             guard let response = obj["response"] as? [String: Any], let id = response["request_id"] as? String else { return .ignored }
+            if id.hasPrefix(HeadlessOut.requestPrefix) {
+                if response["subtype"] as? String == "error" {
+                    return .reply(requestId: id, json: nil, error: response["error"] as? String ?? "Claude Code couldn't do that.")
+                }
+                // Parsed from JSON, so it always serializes back.
+                let body = response["response"] as? [String: Any] ?? [:]
+                return .reply(requestId: id, json: try! JSONSerialization.data(withJSONObject: body), error: nil)
+            }
             if response["subtype"] as? String == "error" {
                 let what: String
                 if id.hasPrefix(HeadlessOut.backgroundPrefix) { what = "Couldn't move it to the background." }
@@ -385,6 +395,12 @@ enum HeadlessOut {
     static let interruptPrefix = "deck-interrupt-"
     static let backgroundPrefix = "deck-background-"
     static let stopTaskPrefix = "deck-stop-task-"
+    static let requestPrefix = "deck-request-"
+
+    /// A request whose answer Deck waits for (MCP servers, permission rules, a side question…).
+    static func request(_ request: [String: Any], id: String) -> Data {
+        line(["type": "control_request", "request_id": id, "request": request])
+    }
 
     /// The uuid Claude Code echoes back when it reads the message (compared as an exact string).
     static func uuid(_ id: UUID) -> String { id.uuidString.lowercased() }
@@ -607,7 +623,7 @@ struct HeadlessState {
             for i in tasks.indices where tasks[i].inBackground && !running.contains(tasks[i].id) { tasks[i].state = .finished }
             for i in tasks.indices where running.contains(tasks[i].id) { tasks[i].backgrounded = true }
             pruneTasks()
-        case .requestFailed, .ignored:
+        case .requestFailed, .reply, .ignored:
             break
         }
         return []
@@ -671,6 +687,12 @@ struct HeadlessState {
         guard let line = HeadlessOut.answer(ask, answer) else { return nil }
         asks.removeFirst()
         return line
+    }
+
+    /// One of Deck's requests, and the id its answer will carry. Works while Claude does too.
+    mutating func request(_ request: [String: Any]) -> (id: String, line: Data) {
+        let id = HeadlessOut.requestPrefix + "\(nextRequest())"
+        return (id, HeadlessOut.request(request, id: id))
     }
 
     mutating func pruneLive(now: Date = Date()) { live.prune(now: now) }

@@ -28,6 +28,15 @@ enum TranscriptExport {
         return out.joined(separator: "\n\n")
     }
 
+    /// Claude's `n`th latest reply (1 is the latest), for /copy.
+    static func reply(_ n: Int, in blocks: [TranscriptBlock]) -> String? {
+        let replies = blocks.reversed().lazy.compactMap { block -> String? in
+            if case .item(let item) = block, case .assistant(let text) = item.kind { return text }
+            return nil
+        }
+        return replies.dropFirst(n - 1).first
+    }
+
     /// Drops "Sending…" bubbles once the transcript shows the real message (queued or sent),
     /// or after its `timeout` so a lost message can't linger forever.
     static func reconcile(_ outgoing: [OutgoingMessage], queued: [String], blocks: [TranscriptBlock],

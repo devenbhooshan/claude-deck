@@ -287,6 +287,7 @@ private struct AppSheets: ViewModifier {
         .sheet(item: $store.forkTarget) { NewSessionSheet(forking: $0) }
         .sheet(item: $store.startDraft) { StartDraftSheet(draft: $0) }
         .sheet(isPresented: $store.showUsage) { UsageSheet() }
+        .sheet(item: $store.commandPanel) { CommandPanelSheet(target: $0) }
         .sheet(isPresented: $store.showPolicies) { PoliciesSheet() }
         .sheet(isPresented: $store.showRoutines) { RoutinesSheet() }
         .sheet(item: Binding(get: { SnippetStore.shared.sheet }, set: { SnippetStore.shared.sheet = $0 })) { SnippetsSheet(target: $0) }

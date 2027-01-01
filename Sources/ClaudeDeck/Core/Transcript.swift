@@ -132,6 +132,9 @@ final class TranscriptParser: @unchecked Sendable {
 
     /// Where in the file each item's line starts, so earlier history can be read on demand.
     private var itemOffsets: [UInt64] = []
+    /// Your messages by the record each one follows. A second message after the same record means the
+    /// conversation was rewound to the first: that one, and what came after it, is no longer part of it.
+    private var promptAfter: [String: String] = [:]
     private var lineOffset: UInt64 = 0
     /// Where the loaded part of the file begins; there's earlier history before it.
     private(set) var historyStart: UInt64 = 0
@@ -284,7 +287,20 @@ final class TranscriptParser: @unchecked Sendable {
         guard let message = obj["message"] as? [String: Any] else { return }
 
         if type == "user" {
-            if isMeta { addPeer(obj["origin"], add) } else { addUser(message["content"], add) }
+            if isMeta {
+                addPeer(obj["origin"], add)
+            } else {
+                let before = items.count
+                addUser(message["content"], add)
+                if !historical, items.count > before, case .user = items[before].kind, let parent = obj["parentUuid"] as? String {
+                    let mine = (Array(items[before...]), Array(itemOffsets[before...]))
+                    if let dropped = promptAfter[parent], dropped != uuid, rewind(to: dropped) {
+                        items += mine.0
+                        itemOffsets += mine.1
+                    }
+                    promptAfter[parent] = uuid
+                }
+            }
             // Tool results ride along in user messages; fall through to collect them.
         } else if let text = message["content"] as? String {
             add(.assistant(text))
@@ -315,6 +331,16 @@ final class TranscriptParser: @unchecked Sendable {
                 continue
             }
         }
+    }
+
+    /// Drops a message of yours and everything after it, once the conversation is rewound to it.
+    /// False when it isn't loaded.
+    @discardableResult
+    func rewind(to uuid: String) -> Bool {
+        guard let i = items.firstIndex(where: { $0.id.hasPrefix(uuid + "-") }) else { return false }
+        items.removeSubrange(i...)
+        itemOffsets.removeSubrange(i...)
+        return true
     }
 
     private func ingestSystem(_ obj: [String: Any]) {

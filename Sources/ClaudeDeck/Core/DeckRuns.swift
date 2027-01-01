@@ -92,4 +92,6 @@ struct DeckRunSnapshot {
     var mode: String? = nil
     /// Claude's tasks that are running, or ran in the background (`HeadlessState.tasks`).
     var tasks: [DeckTask] = []
+    /// The claude.ai session it's connected to with Remote Control, if it is.
+    var remoteId: String? = nil
 }

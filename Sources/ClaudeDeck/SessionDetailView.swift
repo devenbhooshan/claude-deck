@@ -161,6 +161,13 @@ final class TranscriptModel {
         }
     }
 
+    /// Takes the conversation back to before one of your messages, once Claude Code has.
+    func rewind(to uuid: String) {
+        guard let parser else { return }
+        queue.async { parser.rewind(to: uuid) }
+        poll(force: true)
+    }
+
     private func poll(force: Bool) {
         guard let parser else { return }
         queue.async { [weak self] in
@@ -339,7 +346,7 @@ struct SessionDetailView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            if drivable && !session.isDeckRun {
+            if drivable {
                 RemoteControlToggle(session: session)
             }
             if drivable && session.isDeckRun {

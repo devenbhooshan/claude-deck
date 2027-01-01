@@ -686,14 +686,6 @@ func deckRunTests() {
 }
 
 func deckRunSurroundTests() {
-    test("slash commands in a session Deck runs") {
-        expectEqual(CommandCatalog.headlessAction(of: " /exit "), .end)
-        expectEqual(CommandCatalog.headlessAction(of: "/quit now"), .end)
-        expectEqual(CommandCatalog.headlessAction(of: "/resume"), .history)
-        expectEqual(CommandCatalog.headlessAction(of: "/compact"), .send)
-        expectEqual(CommandCatalog.headlessAction(of: "exit"), .send)
-        expectEqual(CommandCatalog.headlessAction(of: ""), .send)
-    }
     test("a session Deck runs can answer any tool prompt in place") {
         var s = Session(sessionId: id1, pid: 1, cwd: "/p", name: nil, title: nil, status: .waiting,
                         waitingFor: "permission to use Frobnicate", updatedAt: Date(), transcriptURL: nil)

@@ -86,6 +86,7 @@ enum SessionLoader {
         s.isDeckRun = true
         s.permissionMode = run.mode
         s.deckTasks = run.tasks
+        s.remoteId = run.remoteId
         if let ask = run.ask, ask.kind == .tool {
             s.pendingTool = ask.tool
             s.pendingRules = ask.rules

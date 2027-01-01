@@ -21,6 +21,12 @@ final class DeckRunSession {
     private(set) var stderrTail = ""
     /// Bumped as the reply streams (at most every `publishEvery`), so the conversation redraws.
     private(set) var liveRevision = 0
+    /// The claude.ai session it's connected to with Remote Control, if it is.
+    private(set) var remoteId: String?
+    /// Folders added with /add-dir, for as long as the session runs in Deck.
+    private(set) var extraDirs: [String] = []
+    /// Requests Claude Code hasn't answered yet, by id.
+    @ObservationIgnored private var requests: [String: CheckedContinuation<Data, Error>] = [:]
 
     var sessionId: String { state.sessionId }
 
@@ -53,6 +59,8 @@ final class DeckRunSession {
         process.currentDirectoryURL = URL(fileURLWithPath: cwd)
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = path
+        // Keeps a copy of each file before Claude edits it, so /rewind can put files back.
+        env["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] = "1"
         process.environment = env
         let output = Pipe(), errors = Pipe()
         process.standardInput = input
@@ -110,6 +118,37 @@ final class DeckRunSession {
         return true
     }
 
+    /// Asks Claude Code something and waits for its answer, whether or not Claude is working.
+    func request(_ body: JSONObject, timeout: TimeInterval = 20) async throws -> JSONObject {
+        guard running else { throw DeckRunHost.Failure(message: "This session isn't running in Deck any more.") }
+        let (id, line) = state.request(body)
+        let data = try await withCheckedThrowingContinuation { (c: CheckedContinuation<Data, Error>) in
+            requests[id] = c
+            write([line])
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
+                MainActor.assumeIsolated { self?.finish(id, .failure(DeckRunHost.Failure(message: "Claude Code didn't answer in time. Try again."))) }
+            }
+        }
+        return (try? JSONSerialization.jsonObject(with: data)) as? JSONObject ?? [:]
+    }
+
+    /// The first of its answer, its failure and the time limit wins.
+    private func finish(_ id: String, _ result: Result<Data, Error>) {
+        requests.removeValue(forKey: id)?.resume(with: result)
+    }
+
+    func addDir(_ path: String) async throws {
+        let dirs = extraDirs.contains(path) ? extraDirs : extraDirs + [path]
+        _ = try await request(["subtype": "apply_flag_settings", "settings": ["permissions": ["additionalDirectories": dirs]]])
+        extraDirs = dirs
+    }
+
+    func setRemoteControl(_ on: Bool) async throws {
+        let reply = try await request(["subtype": "remote_control", "enabled": on], timeout: 30)
+        remoteId = on ? (reply["session_url"] as? String).flatMap(URL.init(string:))?.lastPathComponent : nil
+        onChange?()
+    }
+
     /// Switches who approves what (Auto, Ask…) without restarting.
     func setMode(_ mode: PermissionMode) {
         write(state.setMode(mode))
@@ -156,6 +195,9 @@ final class DeckRunSession {
         }
         if case .text = event { keepPruning() }
         if case .requestFailed(let message) = event { onFailure?(message) }
+        if case let .reply(id, json, error) = event {
+            finish(id, json.map { .success($0) } ?? .failure(DeckRunHost.Failure(message: error ?? "Claude Code couldn't do that.")))
+        }
         if state.sessionId != before.0 { onIdChange?(before.0, state.sessionId) }
         let after = (state.sessionId, state.status, state.asks.map(\.requestId), state.queued.count)
         let afterInfo = (state.title, state.lastError, state.mode)
@@ -200,6 +242,7 @@ final class DeckRunSession {
         try? input.fileHandleForWriting.close()
         let waiters = exitWaiters
         exitWaiters = []
+        for id in Array(requests.keys) { finish(id, .failure(DeckRunHost.Failure(message: "The session ended."))) }
         waiters.forEach { $0.resume() }
         onExit?(self)
     }
@@ -246,7 +289,7 @@ final class DeckRunHost {
         runs.values.filter(\.running).map { r in
             DeckRunSnapshot(sessionId: r.sessionId, pid: r.pid, cwd: r.cwd, name: r.name, title: r.state.title,
                             startedAt: r.startedAt, status: r.state.status, statusSince: r.state.statusSince,
-                            ask: r.state.asks.first, mode: r.state.mode, tasks: r.state.tasks)
+                            ask: r.state.asks.first, mode: r.state.mode, tasks: r.state.tasks, remoteId: r.remoteId)
         }
     }
 
@@ -410,15 +453,19 @@ enum DeckRunDriver {
     }
 
     /// Ends and resumes it, so new skills, MCP servers and settings load. Only between turns.
-    static func restart(_ s: Session) async throws {
+    /// `folder`: where to carry on (/cd), else where it is.
+    static func restart(_ s: Session, in folder: String? = nil) async throws {
         let run = try run(s)
         guard run.state.status == "idle" else { throw Ghostty.Failure.notIdle }
         // Back in the same mode it was in.
-        let (cwd, name, mode) = (run.cwd, run.name ?? "", PermissionMode(claudeCode: run.state.mode))
+        let (cwd, name, mode) = (folder ?? run.cwd, run.name ?? "", PermissionMode(claudeCode: run.state.mode))
+        let dirs = [AttachmentStore.dir.path] + run.extraDirs
         await DeckRunHost.shared.end(s.sessionId)
         try DeckRunHost.shared.start(in: cwd, HeadlessLaunch(sessionId: s.sessionId, resume: true, name: name,
-                                                              addDirs: [AttachmentStore.dir.path], mode: mode))
+                                                              addDirs: dirs, mode: mode))
     }
+
+    static func setRemoteControl(_ on: Bool, for s: Session) async throws { try await run(s).setRemoteControl(on) }
 
     static func end(_ s: Session) async {
         await DeckRunHost.shared.end(s.sessionId)

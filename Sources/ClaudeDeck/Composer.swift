@@ -22,7 +22,7 @@ struct Composer: View {
         MessageBox(draft: $draft, attachments: $attachments, draftKey: session.sessionId, historyKey: session.sessionId,
                    placeholder: placeholder,
                    canSend: !promptOpen || routed != nil,
-                   commands: snippets.library.commands(for: session.sessionId) + toolbox.commands, mentions: mentions,
+                   commands: snippets.library.commands(for: session.sessionId) + (session.isDeckRun ? DeckCommands.menu(toolbox.commands) : toolbox.commands), mentions: mentions,
                    routedTo: routed?.displayTitle,
                    hint: "↩ send · ⇧↩ or ⌘↩ new line · ↑ or ⌃R past messages · / commands · @session to send elsewhere · paste or drop files",
                    sendHelp: routed.map { "Send to \($0.displayTitle) (↩)" } ?? (promptOpen ? "Answer the prompt first" : "Send (↩)"),
@@ -107,7 +107,7 @@ struct Composer: View {
         }
         let kind = CommandCatalog.kind(of: text)
         // Commands Deck handles itself (e.g. /usage) never reach the session.
-        if kind == .deck && staged.isEmpty {
+        if kind == .deck && staged.isEmpty && !session.isDeckRun {
             draft = ""
             store.showUsage = true
             return
@@ -120,12 +120,15 @@ struct Composer: View {
             store.runInTerminal(command, for: session)
             return
         }
-        // A session Deck runs has its own End and history for /exit and /resume.
+        // The commands Claude Code only runs in its own terminal, Deck does itself.
         if session.isDeckRun && staged.isEmpty {
-            switch CommandCatalog.headlessAction(of: text) {
-            case .end: draft = ""; store.requestEnd(session); return
-            case .history: draft = ""; store.showHistory = true; return
-            case .send: break
+            let own = Set(toolbox.commands.filter { $0.source != CommandCatalog.builtInSource }.map(\.command))
+            let action = DeckCommands.action(of: text, own: own)
+            if action != .send {
+                draft = ""
+                CommandRunner(store: store, session: session, model: model, onError: onError,
+                              restore: { if draft.isEmpty { draft = text } }).run(action)
+                return
             }
         }
         // Images are pasted as attachments; other files are named by path for Claude to read.
@@ -820,6 +823,7 @@ struct SlashMenu: View {
         case .deck: ("in Deck", "macwindow")
         case .snippet: ("inserts text", "text.quote")
         case .action: ("opens", "macwindow")
+        case .unavailable: ("not in Deck", "nosign")
         }
     }
 }

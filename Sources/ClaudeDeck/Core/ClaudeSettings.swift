@@ -32,24 +32,36 @@ enum ClaudeSettings {
         }
     }
 
-    /// Backs the file up, then rewrites it with `change` applied to its "hooks". Writes through a
+    /// Adds or removes a permission rule in a settings file ("allow", "ask" or "deny").
+    static func setRule(_ rule: String, behavior: String, on: Bool, in file: URL) throws {
+        try edit(file, key: "permissions") { permissions in
+            var rules = (permissions[behavior] as? [String] ?? []).filter { $0 != rule }
+            if on { rules.append(rule) }
+            permissions[behavior] = rules.isEmpty ? nil : rules
+        }
+    }
+
+    private static func edit(_ change: (inout [String: Any]) -> Void) throws { try edit(url, key: "hooks", change) }
+
+    /// Backs the file up, then rewrites it with `change` applied to the object under `key`. Writes through a
     /// symlinked settings file (dotfiles setups) instead of replacing the link.
-    private static func edit(_ change: (inout [String: Any]) -> Void) throws {
+    private static func edit(_ file: URL, key: String, _ change: (inout [String: Any]) -> Void) throws {
         let fm = FileManager.default
-        let url = url.resolvingSymlinksInPath()
+        let url = file.resolvingSymlinksInPath()
         var settings: [String: Any] = [:]
         if let data = try? Data(contentsOf: url) {
             guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw NSError(domain: "ClaudeDeck", code: 1, userInfo: [NSLocalizedDescriptionKey: "~/.claude/settings.json isn't a JSON object"])
+                throw NSError(domain: "ClaudeDeck", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(file.lastPathComponent) isn't a JSON object"])
             }
             settings = obj
             let backup = url.appendingPathExtension("claudedeck-backup")
             try? fm.removeItem(at: backup)
             try fm.copyItem(at: url, to: backup)
         }
-        var hooks = settings["hooks"] as? [String: Any] ?? [:]
-        change(&hooks)
-        settings["hooks"] = hooks.isEmpty ? nil : hooks
+        var part = settings[key] as? [String: Any] ?? [:]
+        change(&part)
+        settings[key] = part.isEmpty ? nil : part
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
         try data.write(to: url, options: .atomic)
     }
